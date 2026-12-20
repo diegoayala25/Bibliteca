@@ -1,0 +1,105 @@
+# Registro de cambios — Endurecimiento tras la auditoría técnica
+
+**Fecha:** 2026-11-07 · **Base:** `biblioteca-digital-corregido.zip` (v0.1.0)
+
+## Informe de validación (segunda pasada, 2026-11-07)
+
+| Paso | Resultado |
+|---|---|
+| `cargo check --all-targets` (Tauri completo) | **PASS** (tras corregir el fallo 1 de abajo) |
+| `cargo test` | **PASS 45/45** (tras corregir el fallo 2) |
+| `cargo clippy --all-targets -- -D warnings` | **PASS** |
+| `cargo fmt --check` | **PASS** |
+| `tsc` + `vite build` | **PASS** |
+| `npm audit --omit=dev` | **PARCIAL**: queda solo `xlsx` (se resuelve con el tarball oficial, ver abajo) |
+| `npm ci` | **FAIL hasta que corras `npm install`** (ver abajo) |
+| Pruebas funcionales con archivos reales, carga 100/1.000/10.000, RAM con PDF/CBZ grandes, instalación limpia, sync entre dos equipos | **NO EJECUTADAS** (requieren tu máquina y datos reales) |
+
+### Fallos encontrados en la validación y corregidos
+1. **`cargo check`/CI no compilaban**: faltaba la feature `protocol-asset` de Tauri en `Cargo.toml` (`cargo tauri build` la añadía solo, por eso no se notaba).
+2. **Bug TTS preexistente** (prueba rota): el regex del sanitizador había perdido las comillas tipográficas `“ ” ‘ ’` y se leían en voz alta. Corregido con escapes Unicode.
+3. **Sin `busy_timeout` en SQLite**: dos escrituras simultáneas (watcher + comando) fallaban al instante con `SQLITE_BUSY`. Añadido `busy_timeout=8000` y transacciones `IMMEDIATE`; la prueba de concurrencia falla 3/3 sin el arreglo y pasa con él.
+4. **Permisos Tauri demasiado amplios**: `opener:allow-open-path` permitía al frontend abrir cualquier ruta (con XSS, ejecutar binarios). Ahora `abrir_archivo`/`revelar_archivo` son comandos del backend que solo aceptan archivos registrados; `openUrl` solo admite http(s).
+5. **`@xmldom/xmldom` vulnerable** (vía epubjs, lector EPUB): forzado a 0.8.15 con `overrides`.
+6. **Telegram sin control de remitente**: nueva lista de chats autorizados (vacía = el bot ignora todo; el último chat rechazado se puede autorizar desde Configuración) y tope de 200 MB por documento.
+7. **Reorganización interrumpida por cierre forzado**: diario persistente (`diario_movimientos`, migración 6) y recuperación al arrancar; limpieza de temporales `.importando.tmp`. Prueba incluida.
+
+### Lo que debes hacer tú (no pude desde este entorno)
+- `cd frontend && npm install` con internet: descarga SheetJS 0.20.3 de cdn.sheetjs.com y actualiza `package-lock.json`. Hasta entonces `npm ci` falla (package.json y lock no coinciden). Después: `npm audit --omit=dev` debería quedar limpio. Haz commit del lock.
+- Pruebas funcionales de la tabla anterior con archivos reales.
+
+## Fase 1 — Seguridad
+- **DOCX:** el HTML de mammoth ahora pasa por DOMPurify (sin scripts, handlers, iframes ni protocolos `javascript:`); los enlaces del documento no navegan la WebView. (`Lector.tsx`)
+- **CSP:** `"csp": null` sustituido por una política restrictiva. *Riesgo:* si algo deja de cargar (EPUB, portadas remotas), el ajuste va en `tauri.conf.json`.
+- **XLSX:** dependencia movida a SheetJS 0.20.3 (parchea CVE-2023-30533 y CVE-2024-22363); mientras tanto el lector rechaza hojas > 25 MB y desactiva fórmulas/HTML de celdas.
+- **Rutas arbitrarias:** `leer_archivo_bytes` y `leer_paginas_comic` solo aceptan rutas registradas en `archivos.ruta_local`, exigen archivo regular y limitan a 300 MB.
+- **Reorganización:** `validar_plantilla` rechaza `..`, rutas absolutas, `\`-escapes y unidades (`C:`); `destino_dentro_de_base` comprueba (con enlaces simbólicos) que el destino quede dentro de la carpeta base, en la vista previa y otra vez justo antes de mover; nunca se sobrescribe un archivo existente; `sanitizar_nombre("..")` ya no devuelve vacío.
+- **ZIP:** límites de entradas, tamaño por archivo/total, ratio de compresión y manifiesto; extracción en streaming a temporal con SHA-256 verificado contra el manifiesto; entrada ausente o hash distinto → no se crea registro; destino existente con otro contenido → nombre libre `(2)`; limpieza de archivos extraídos si falla la transacción.
+
+## Fase 2 — Integridad de datos
+- **Migraciones versionadas** (`schema_migrations`, cada una en transacción, con `foreign_keys` apagadas durante la migración).
+- **FTS5:** reconstrucción (`rebuild`) de los tres índices tras recrear tablas. Prueba incluida.
+- **Reorganización:** compensación de movimientos si falla la BD o el `commit` (se devuelven los archivos).
+- **Exportación:** archivos inexistentes ya no se listan en el manifiesto; copia en streaming.
+
+## Fase 3 — Sincronización y watcher
+- Renombrados/movimientos detectados por hash (conservan progreso y vínculos) — `importer/renombrados.rs`.
+- Espera de tamaño estable antes de indexar; solo archivos regulares.
+- `watcher-archivo-eliminado` y `watcher-archivo-renombrado` ahora los escucha `App.tsx` (aviso + refresco).
+- Sync de progreso: campo `version`, escritura atómica (temporal + rename), validación de entradas remotas y tope de tamaño.
+- Cierre seguro: `preventDefault()` + sync con tope de 5 s + `destroy()` (permiso `core:window:allow-destroy` añadido).
+
+## Fase 4 — Lectura y metadatos
+- Nuevo comando `registrar_progreso_con_total` (total + progreso en una transacción): corrige la carrera TXT/DOCX.
+- EPUB: progreso 0–100 por `locations` de epub.js con total 100 (antes nunca llegaba a TERMINADO). *No probado con EPUB reales.*
+- Metadatos: los autores del proveedor ahora se vinculan a la obra; timeouts de 5 s/10 s por petición y 12 s por proveedor.
+- Descarga de voz Piper con timeout.
+
+## Fase 5 — Calidad y documentación
+- CI en `.github/workflows/ci.yml` (build frontend, `npm audit`, `cargo clippy`, `cargo test`).
+- README corregido (watcher, exportación ≠ respaldo, duplicados).
+- Suite Rust: 45 pruebas (ZIP, renamer, migraciones, renombrados, sync, concurrencia, diario de recuperación, Telegram).
+
+## Tercera pasada (2026-11-08): pendientes y fase 0.9 inicial
+
+Verificación: `cargo fmt --check`, `clippy --all-targets -D warnings` y `tsc`/`vite build` **PASS**; **49/49** pruebas Rust. Sigue sin ejecutarse la app con archivos reales (ver "Lo que debes hacer tú").
+
+- **Token de Telegram cifrado** (AES-256-GCM, `secretos.rs`): la clave vive en `secret.key` (0600) fuera de la base SQLite; los tokens guardados en texto plano se migran solos al arrancar. Protege contra copiar/respaldar solo el `.db`; **no** contra malware con acceso a todo tu directorio de datos (eso exigiría el almacén de credenciales del SO).
+- **Errores por proveedor de metadatos**: el backend devuelve resultados + errores; el Inspector distingue "sin conexión", "sin resultados" y "algunos proveedores fallaron".
+- **Cómics bajo demanda**: `listar_paginas_comic` + `leer_pagina_comic` (CBZ por acceso aleatorio al zip, límite 64 MB por imagen). El lector guarda solo nombres y una caché de ~16 páginas con precarga de la siguiente. Los RAR reales siguen extrayéndose completos (una vez, en caché del backend). *Sin medir RAM real ni probar en cómics grandes.*
+- **Pruebas de recuperación de sync**: JSON truncado, temporal huérfano y sincronización entre dos dispositivos.
+- **Fase 0.9, paso 1**: `commands.rs` (1.500 líneas) dividido en `commands/{biblioteca, lectura, metadatos, reorganizacion, sincronizacion, telegram, tts}.rs` + `mod.rs` (estado y utilidades compartidas), sin cambio de comportamiento; la API hacia el frontend es idéntica.
+
+## Cuarta pasada (2026-11-08): Storage Engine (fase 0.9, paso 2)
+
+Verificación: `cargo fmt --check`, `clippy -D warnings`, `tsc`/`vite build` **PASS**; **54/54** pruebas Rust. UI nueva sin probar en ejecución.
+
+- **Módulo `storage/`**: trait `StoragePort` + `FsStorage` (hash, verificar, mover sin sobrescribir con copia verificada entre discos, enviar a papelera). Permite sustituir el backend o usar dobles en pruebas.
+- **Identidad por contenido**: `relocalizar_faltantes` reencuentra por tamaño + SHA-256 los archivos movidos o renombrados fuera de la app, buscando en las carpetas vigiladas (solo hashea candidatos del mismo tamaño).
+- **Verificación de integridad**: rápida (existencia + tamaño) o a fondo (SHA-256); informe de faltantes/modificados.
+- **Papelera recuperable** (migración 7): "eliminar del disco" ya no es `remove_file` irreversible. Ahora se borra primero el registro y después el archivo va a la papelera de la app (`<datos>/papelera`); si algo falla queda el archivo sin indexar, nunca un registro huérfano. Restaurar devuelve el archivo a su ruta y lo reindexa; "borrar para siempre" pide confirmación.
+- **UI**: panel "Integridad y papelera" en Configuración (verificar, buscar movidos, restaurar, vaciar).
+- Orden de migraciones corregido (6 antes que 7).
+
+*Limitaciones:* restaurar reindexa con la jerarquía de carpetas (Autor/Obra) y no recupera etiquetas ni progreso del registro borrado; la papelera copia el archivo si la biblioteca está en otro disco (lento en archivos enormes); `reorganizacion` y `watcher` aún no usan `StoragePort` (siguen con su propio código de movimiento).
+
+## Quinta pasada (2026-12-15/16): cierre de pendientes
+
+Verificación de esta pasada: `cargo fmt --check`, `clippy --all-targets -D warnings`, `tsc`/`vite build` **PASS**; **65/65** pruebas Rust; `npm audit --omit=dev` **0 vulnerabilidades**; `npm ci` funciona. Sigue sin probarse la app en ejecución real (sin entorno gráfico aquí).
+
+- **SheetJS resuelto de verdad**: `cdn.sheetjs.com` sigue bloqueado desde aquí y el repositorio de GitHub de SheetJS se congeló en 0.18.12 (último commit: "exit stage left" — dejaron de publicar código abierto desde esa versión). En vez de seguir dependiendo de un CDN externo inalcanzable, se reemplazó la librería del lector de Excel por `read-excel-file` (mantenida, en el registro de npm, dependencias mínimas). Resultado: `npm audit` queda en **0 vulnerabilidades** sin ningún override necesario para xlsx, y el bundle del frontend bajó de 1.80 MB a 1.32 MB.
+- **TOCTOU en movimiento de archivos**: se usa `symlink_metadata` en vez de `exists()` (no se deja engañar por un enlace colgante), y la copia entre discos distintos reclama el destino de forma atómica (`create_new`) antes de escribir nada — cierra la ventana de carrera para operaciones concurrentes de la propia app. El camino normal de `rename` en el mismo disco conserva una ventana diminuta e inevitable con Rust estándar de forma portable (documentado como riesgo residual, no reclamado como eliminado). Esta lógica, que antes vivía duplicada en `renamer.rs`, ahora vive una sola vez en `StoragePort::mover`.
+- **Pruebas de rutas estilo Windows**: UNC, unidades (`C:\`), nombres reservados (CON/PRN/NUL/COM1-9/LPT1-9) y nombres terminados en punto o espacio.
+- **PDF por bloques**: nuevos comandos `tamano_archivo` y `leer_rango_archivo` (lectura parcial con `seek`, sin cargar el archivo completo). El lector usa `PDFDataRangeTransport` de pdf.js (API soportada oficialmente por `react-pdf`, confirmada en sus propios tipos) para PDFs mayores a 50 MB; por debajo de ese umbral se mantiene el camino de siempre, sin cambios. Si la carga por rangos falla, el lector reintenta automáticamente con el archivo completo. *Esta integración del lado del navegador no se pudo probar visualmente (sin entorno gráfico aquí); la lectura parcial en sí (backend) tiene pruebas exactas de límites.*
+- **Eventos internos** (`eventos.rs`): catálogo único de los eventos que la app emite al frontend, con los mismos nombres de string que ya existían (`watcher-*`, `telegram-*`) — cero cambios de compatibilidad para el frontend. Se añadieron eventos nuevos para el progreso de trabajos.
+- **JobManager persistente** (`jobs.rs`, migración 8/`trabajos`): operaciones largas (importar una carpeta, reorganizar) se registran como un trabajo con progreso y estado, recuperable tras un cierre inesperado (un trabajo que quedó "en progreso" se marca fallido al arrancar, igual que el diario de movimientos). La reorganización tiene cancelación cooperativa real y probada: cancelar detiene el inicio de nuevos movimientos sin deshacer los ya hechos. Panel nuevo "Tareas en segundo plano" en la UI.
+  - *Alcance:* solo escaneo/importación de carpetas y reorganización manual pasan por el JobManager; la importación/exportación ZIP y la ingesta por Telegram no se tocaron (ya tenían su propia atomicidad, y envolverlas no aportaba lo mismo sin más riesgo).
+  - *Progreso granular:* real y probado para reorganización (por archivo); el escaneo de carpetas reporta solo inicio/fin (0% → 100%), no un contador por archivo, porque eso exigía tocar el núcleo de `escanear_carpeta` con más riesgo del que parecía razonable sin poder ejecutar la app.
+
+## Pendiente
+- **PDF**: la lectura por rangos del lado del navegador no se verificó abriendo un PDF real en la app — antes de confiar en archivos grandes, probarlo a mano.
+- **TOCTOU**: mitigado en el camino de copia entre discos; el camino normal (mismo disco) conserva una ventana residual pequeña e inevitable con Rust estándar de forma portable.
+- Progreso granular por archivo en el escaneo de carpetas (hoy es solo 0%→100%).
+- Importación/exportación ZIP y Telegram sin pasar por el JobManager.
+- Capa de dominio con repositorios (la separación que proponía la "Biblioteca Digital 1.0" original): no se tocó; el proyecto ya tiene Storage Engine, JobManager y eventos, que eran las piezas con mejor relación valor/riesgo.
+- Pruebas de recuperación de miniaturas; pruebas de integración de extremo a extremo (UI); validación con uso real y datos reales.

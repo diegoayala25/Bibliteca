@@ -1,0 +1,33 @@
+# --- Rust / Tauri ---
+/src-tauri/target/
+/src-tauri/gen/
+
+# Cargo.lock SÍ se versiona normalmente en una aplicación (a diferencia
+# de una librería) para builds reproducibles. No se incluye una versión
+# ya generada en este repo porque se armó en un entorno con un toolchain
+# de Rust desactualizado (ver README) — se genera solo con
+# `cargo build`/`cargo tauri dev` en un entorno con Rust reciente.
+/src-tauri/Cargo.lock
+
+# --- Node / frontend ---
+/frontend/node_modules/
+/frontend/dist/
+/frontend/.vite/
+
+# --- Datos locales de la app (nunca deben subirse: son datos del usuario) ---
+*.db
+*.db-shm
+*.db-wal
+/portadas/
+/voces/
+
+# --- Editores / SO ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# --- Logs ---
+*.log
+npm-debug.log*
