@@ -13,8 +13,63 @@
 pub mod integridad;
 pub mod rango;
 
-use std::io;
+use sha2::{Digest, Sha256};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+
+/// Abre un archivo regular en solo lectura SIN seguir enlaces simbólicos
+/// (cerrando la ventana TOCTOU entre `symlink_metadata` y `File::open`).
+pub fn abrir_regular_sin_seguir(ruta: &Path) -> io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW en Linux (asm-generic/fcntl.h)
+        opts.custom_flags(0o400000);
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NOFOLLOW en Darwin/BSD
+        opts.custom_flags(0x0100);
+    }
+    let file = opts.open(ruta)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "La ruta no es un archivo regular.",
+        ));
+    }
+    Ok(file)
+}
+
+fn es_error_enlace_simbolico(err: &io::Error) -> bool {
+    // ELOOP: 40 en Linux, 62 en macOS/BSD.
+    if err.kind() == io::ErrorKind::InvalidInput {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    if err.raw_os_error() == Some(40) {
+        return true;
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))]
+    if err.raw_os_error() == Some(62) {
+        return true;
+    }
+    false
+}
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy, serde::Serialize)]
 pub enum EstadoArchivo {
@@ -45,12 +100,28 @@ impl StoragePort for FsStorage {
     }
 
     fn verificar(&self, ruta: &Path, tamano: Option<i64>, hash: Option<&str>) -> EstadoArchivo {
-        // `symlink_metadata` (lstat): un enlace simbólico hacia un archivo
-        // regular NO debe tratarse automáticamente como archivo válido.
-        let Ok(meta) = std::fs::symlink_metadata(ruta) else {
+        // Se abre una sola vez sin seguir enlaces simbólicos y se verifican
+        // tipo, tamaño y SHA-256 sobre el mismo descriptor abierto (sin TOCTOU).
+        let mut file = match abrir_regular_sin_seguir(ruta) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return EstadoArchivo::Faltante,
+            Err(e) if es_error_enlace_simbolico(&e) => return EstadoArchivo::NoEsArchivo,
+            Err(_) => {
+                // Si el enlace existe pero es colgante, `open(O_NOFOLLOW)` puede
+                // devolver NotFound o ELOOP según plataforma; confirmamos con lstat.
+                return match std::fs::symlink_metadata(ruta) {
+                    Ok(m) if m.file_type().is_symlink() || !m.is_file() => {
+                        EstadoArchivo::NoEsArchivo
+                    }
+                    Ok(_) => EstadoArchivo::Faltante,
+                    Err(_) => EstadoArchivo::Faltante,
+                };
+            }
+        };
+        let Ok(meta) = file.metadata() else {
             return EstadoArchivo::Faltante;
         };
-        if meta.file_type().is_symlink() || !meta.is_file() {
+        if !meta.is_file() {
             return EstadoArchivo::NoEsArchivo;
         }
         if let Some(t) = tamano {
@@ -59,10 +130,18 @@ impl StoragePort for FsStorage {
             }
         }
         if let Some(h) = hash {
-            match self.hash(ruta) {
-                Ok(real) if real.eq_ignore_ascii_case(h) => {}
-                Ok(_) => return EstadoArchivo::Modificado,
-                Err(_) => return EstadoArchivo::Faltante,
+            let mut hasher = Sha256::new();
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                match file.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => hasher.update(&buf[..n]),
+                    Err(_) => return EstadoArchivo::Faltante,
+                }
+            }
+            let real = format!("{:x}", hasher.finalize());
+            if !real.eq_ignore_ascii_case(h) {
+                return EstadoArchivo::Modificado;
             }
         }
         EstadoArchivo::Ok

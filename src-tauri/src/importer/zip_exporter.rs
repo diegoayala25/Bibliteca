@@ -1,11 +1,35 @@
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
+
+/// Guard RAII que elimina el archivo temporal si la exportación no termina
+/// con éxito (error temprano, `?` o pánico).
+struct GuardTemporal<'a> {
+    ruta: &'a Path,
+    activo: bool,
+}
+
+impl<'a> GuardTemporal<'a> {
+    fn new(ruta: &'a Path) -> Self {
+        Self { ruta, activo: true }
+    }
+
+    fn desarmar(&mut self) {
+        self.activo = false;
+    }
+}
+
+impl Drop for GuardTemporal<'_> {
+    fn drop(&mut self) {
+        if self.activo {
+            let _ = std::fs::remove_file(self.ruta);
+        }
+    }
+}
 
 /// Empaqueta la biblioteca completa (o una selección de `archivo_id`s) en
 /// un .zip que incluye cada archivo físico más un `metadata.json` con
@@ -19,7 +43,7 @@ pub fn exportar_a_zip(
     // Nunca sobrescribir un archivo existente de forma silenciosa.
     if std::fs::symlink_metadata(zip_destino).is_ok() {
         anyhow::bail!(
-            "El archivo de destino "{}" ya existe. Elige otro nombre.",
+            "El archivo de destino \"{}\" ya existe. Elige otro nombre.",
             zip_destino.display()
         );
     }
@@ -59,6 +83,7 @@ pub fn exportar_a_zip(
         .write(true)
         .create_new(true)
         .open(&tmp_zip)?;
+    let mut guard_tmp = GuardTemporal::new(&tmp_zip);
     let mut zip = ZipWriter::new(file);
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
@@ -86,19 +111,15 @@ pub fn exportar_a_zip(
             .unwrap_or_else(|| format!("archivo_{archivo_id}"));
         let ruta_zip_interna = format!("archivos/{archivo_id}_{nombre_archivo}");
 
-        // Rechaza faltantes, directorios y enlaces simbólicos (lstat).
-        let Ok(meta_origen) = std::fs::symlink_metadata(ruta_origen) else {
+        // Apertura única sin seguir enlaces simbólicos (sin TOCTOU).
+        let Ok(mut f) = crate::storage::abrir_regular_sin_seguir(ruta_origen) else {
             continue;
         };
-        if meta_origen.file_type().is_symlink() || !meta_origen.is_file() {
-            continue;
-        }
         let hash_bd: Option<String> = row.get(7)?;
         zip.start_file(&ruta_zip_interna, options)?;
         // Copia en streaming calculando SHA-256 real sobre los mismos bytes
         // enviados al ZIP: si el archivo cambió fuera de la app, se aborta
         // la exportación para no emitir un manifiesto incoherente.
-        let mut f = File::open(ruta_origen)?;
         let mut hasher = Sha256::new();
         let mut buf = [0u8; 64 * 1024];
         loop {
@@ -113,9 +134,8 @@ pub fn exportar_a_zip(
         if let Some(esperado) = hash_bd.as_deref() {
             if !esperado.is_empty() && !hash_real.eq_ignore_ascii_case(esperado) {
                 drop(zip);
-                let _ = std::fs::remove_file(&tmp_zip);
                 anyhow::bail!(
-                    "El archivo "{}" fue modificado en disco (SHA-256 distinto al registrado). Ejecuta la verificación de integridad antes de exportar.",
+                    "El archivo \"{}\" fue modificado en disco (SHA-256 distinto al registrado). Ejecuta la verificación de integridad antes de exportar.",
                     ruta_origen.display()
                 );
             }
@@ -179,28 +199,20 @@ pub fn exportar_a_zip(
         "archivos": archivos_json,
     });
 
-    let resultado = (|| -> anyhow::Result<()> {
-        zip.start_file("metadata.json", options)?;
-        zip.write_all(serde_json::to_string_pretty(&manifest)?.as_bytes())?;
-        let archivo = zip.finish()?;
-        archivo.sync_all()?;
-        Ok(())
-    })();
-    if let Err(e) = resultado {
-        let _ = std::fs::remove_file(&tmp_zip);
-        return Err(e);
-    }
+    zip.start_file("metadata.json", options)?;
+    zip.write_all(serde_json::to_string_pretty(&manifest)?.as_bytes())?;
+    let archivo = zip.finish()?;
+    archivo.sync_all()?;
+    drop(archivo);
+
     if std::fs::symlink_metadata(zip_destino).is_ok() {
-        let _ = std::fs::remove_file(&tmp_zip);
         anyhow::bail!(
-            "El archivo de destino "{}" apareció durante la exportación.",
+            "El archivo de destino \"{}\" apareció durante la exportación.",
             zip_destino.display()
         );
     }
-    if let Err(e) = std::fs::rename(&tmp_zip, zip_destino) {
-        let _ = std::fs::remove_file(&tmp_zip);
-        return Err(e.into());
-    }
+    std::fs::rename(&tmp_zip, zip_destino)?;
+    guard_tmp.desarmar();
 
     Ok(())
 }

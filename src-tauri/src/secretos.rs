@@ -23,47 +23,45 @@ impl Secretos {
     /// (tamaño distinto de 32 bytes) o no se puede leer (permisos/IO), NO lo
     /// sobrescribe silenciosamente: devuelve un error para evitar perder el
     /// acceso a los secretos ya cifrados.
-    pub fn cargar_o_crear(dir: &Path) -> anyhow::Result<Self> {
-        let ruta = dir.join("secret.key");
-        match std::fs::symlink_metadata(&ruta) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.is_file() {
-                    anyhow::bail!(
-                        "La ruta de la clave ({}) no es un archivo regular (se rechazan enlaces simbólicos).",
+    fn leer_clave_desde_archivo(ruta: &Path, mut file: std::fs::File) -> anyhow::Result<Vec<u8>> {
+        use std::io::Read;
+        let meta = file.metadata()?;
+        if !meta.is_file() {
+            anyhow::bail!(
+                "La ruta de la clave ({}) no es un archivo regular.",
+                ruta.display()
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o077 != 0 {
+                let permisos = std::fs::Permissions::from_mode(0o600);
+                // `set_permissions` sobre el descriptor abierto (fchmod): sin TOCTOU.
+                file.set_permissions(permisos).map_err(|e| {
+                    anyhow::anyhow!(
+                        "La clave ({}) tiene permisos inseguros y no se pudieron restringir a 0600: {e}",
                         ruta.display()
-                    );
-                }
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if meta.permissions().mode() & 0o077 != 0 {
-                        let permisos = std::fs::Permissions::from_mode(0o600);
-                        std::fs::set_permissions(&ruta, permisos).map_err(|e| {
-                            anyhow::anyhow!(
-                                "La clave ({}) tiene permisos inseguros y no se pudieron restringir a 0600: {e}",
-                                ruta.display()
-                            )
-                        })?;
-                    }
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                anyhow::bail!(
-                    "No se pudo inspeccionar la clave de cifrado ({}): {e}",
-                    ruta.display()
-                );
+                    )
+                })?;
             }
         }
-        let bytes: Vec<u8> = match std::fs::read(&ruta) {
-            Ok(b) if b.len() == 32 => b,
-            Ok(b) => {
-                anyhow::bail!(
-                    "La clave de cifrado ({}) está corrupta (se esperaban 32 bytes, hay {}). No se sobrescribe automáticamente para no perder secretos existentes.",
-                    ruta.display(),
-                    b.len()
-                );
-            }
+        let mut bytes = Vec::new();
+        file.take(64).read_to_end(&mut bytes)?;
+        if bytes.len() != 32 {
+            anyhow::bail!(
+                "La clave de cifrado ({}) está corrupta (se esperaban 32 bytes, hay {}). No se sobrescribe automáticamente para no perder secretos existentes.",
+                ruta.display(),
+                bytes.len()
+            );
+        }
+        Ok(bytes)
+    }
+
+    pub fn cargar_o_crear(dir: &Path) -> anyhow::Result<Self> {
+        let ruta = dir.join("secret.key");
+        let bytes: Vec<u8> = match crate::storage::abrir_regular_sin_seguir(&ruta) {
+            Ok(file) => Self::leer_clave_desde_archivo(&ruta, file)?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let clave = Aes256Gcm::generate_key(OsRng);
                 let creacion = {
@@ -83,25 +81,18 @@ impl Secretos {
                         f.sync_all()?;
                         clave.to_vec()
                     }
-                    // Carrera entre dos instancias arrancando a la vez: la otra
-                    // ya creó la clave de forma exclusiva, así que se carga.
+                    // Carrera entre dos instancias arrancando a la vez: abrir sin
+                    // seguir enlaces y validar sobre el descriptor abierto.
                     Err(e2) if e2.kind() == std::io::ErrorKind::AlreadyExists => {
-                        let b = std::fs::read(&ruta)?;
-                        if b.len() != 32 {
-                            anyhow::bail!(
-                                "La clave de cifrado ({}) recién creada tiene tamaño inválido ({} bytes).",
-                                ruta.display(),
-                                b.len()
-                            );
-                        }
-                        b
+                        let file = crate::storage::abrir_regular_sin_seguir(&ruta)?;
+                        Self::leer_clave_desde_archivo(&ruta, file)?
                     }
                     Err(e2) => return Err(e2.into()),
                 }
             }
             Err(e) => {
                 anyhow::bail!(
-                    "No se pudo leer la clave de cifrado ({}): {e}. No se regenera automáticamente.",
+                    "No se pudo abrir la clave de cifrado ({}) de forma segura (se rechazan enlaces simbólicos): {e}. No se regenera automáticamente.",
                     ruta.display()
                 );
             }

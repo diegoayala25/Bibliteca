@@ -2,6 +2,25 @@
 
 **Fecha:** 2026-11-07 (v5) · 2026-12-20 (v5.1/v5.2) · **Base:** `biblioteca-digital-corregido.zip` (v0.1.0)
 
+## v5.2.2 — Corrección sintáctica ZIP, eliminación de TOCTOU y guard RAII (2026-12-21)
+
+**Base:** `biblioteca-digital-endurecido-v5.2.1` (conservando `v5`, `v5.1`, `v5.2` y `v5.2.1`).
+
+### Correcciones aplicadas
+1. **`src-tauri/src/importer/zip_exporter.rs`:**
+   - Corregidos los **3 literales de cadena con comillas sin escapar** (`\"{}\"`) en los mensajes de destino existente, archivo modificado y destino aparecido durante exportación.
+   - Añadido **`GuardTemporal<'a>` (RAII)** que elimina el archivo temporal `.exportando.tmp` ante cualquier error temprano, `?` o pánico; solo se desarma tras `std::fs::rename`.
+   - Los archivos de origen se abren una sola vez con `crate::storage::abrir_regular_sin_seguir` (sin TOCTOU entre inspección y lectura).
+2. **`src-tauri/src/storage/mod.rs`:** añadido `abrir_regular_sin_seguir()` con `O_NOFOLLOW` en Linux (`0o400000`) y macOS/BSD (`0x0100`) y comprobación de `file.metadata().is_file()` sobre el descriptor abierto. `FsStorage::verificar()` abre, verifica tamaño y calcula SHA-256 sobre el **mismo descriptor**.
+3. **`src-tauri/src/secretos.rs`:** reutiliza `abrir_regular_sin_seguir()` y aplica `file.set_permissions(0o600)` directamente sobre el descriptor abierto (`fchmod`), cerrando la ventana TOCTOU entre `symlink_metadata`, `set_permissions` y `read`.
+4. **`src-tauri/src/jobs.rs`:** añadido `AsaJob::progreso_persistido() -> Result<bool, String>` para distinguir progreso reportado de progreso persistido sin cancelar trabajos por fallos transitorios de SQLite (`progreso()` conserva compatibilidad).
+5. **`frontend/src/components/Lector.tsx`:** añadido `rutaActivaRef` para evitar que el closure antiguo de `onLoadError` compare siempre contra el mismo `archivo.ruta_local` al cambiar rápido de documento.
+
+### Pendiente de ejecución local (no ejecutable en este entorno)
+- `frontend`: `npm install && npm ls @xmldom/xmldom && npm ci && npm run build && npm audit --omit=dev` (y commitear `package-lock.json`).
+- `src-tauri`: `cargo fmt && cargo fmt --check && cargo check --all-targets && cargo clippy --all-targets -- -D warnings && cargo test` (y commitear `Cargo.lock`, luego activar `--locked` en CI).
+- GitHub: archivar `biblioteca-digital-endurecido-v5/` bajo `docs/archivo/v5-original/` y confirmar una ejecución verde de GitHub Actions.
+
 ## v5.2.1 — Estabilización e integridad (2026-12-20)
 
 **Base:** `biblioteca-digital-endurecido-v5.2` (conservando `v5`, `v5.1` y `v5.2`).

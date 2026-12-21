@@ -100,16 +100,28 @@ impl<R: tauri::Runtime> AsaJob<R> {
         self.cancelado.load(Ordering::Relaxed)
     }
 
+    /// Actualiza progreso en memoria y trata de persistirlo en SQLite sin
+    /// abortar el trabajo ante un fallo transitorio de disco/base de datos.
     pub fn progreso(&self, porcentaje: i64, mensaje: impl Into<String>) {
+        let _ = self.progreso_persistido(porcentaje, mensaje);
+    }
+
+    /// Variante observable que distingue progreso reportado en memoria de
+    /// progreso efectivamente persistido en SQLite.
+    pub fn progreso_persistido(
+        &self,
+        porcentaje: i64,
+        mensaje: impl Into<String>,
+    ) -> Result<bool, String> {
         let pct = porcentaje.clamp(0, 100);
         self.ultimo_porcentaje.store(pct, Ordering::Relaxed);
-        let _ = self.manager.actualizar(
+        self.manager.actualizar(
             self.id,
             &self.tipo,
             EstadoJob::EnProgreso,
             pct,
             Some(mensaje.into()),
-        );
+        )
     }
 
     fn finalizar(&self, estado: EstadoJob, porcentaje: i64, mensaje: String) {

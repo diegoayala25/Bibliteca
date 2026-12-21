@@ -157,6 +157,8 @@ export const Lector: React.FC<LectorProps> = ({ archivo, obra, onCerrar }) => {
   // con `bytes` completos en vez de dejar el PDF sin poder abrirse.
   const [transportePdf, setTransportePdf] = useState<TransportePdf | null>(null);
   const fallbackPdfRef = useRef(false);
+  const rutaActivaRef = useRef(archivo.ruta_local);
+  rutaActivaRef.current = archivo.ruta_local;
   const [error, setError] = useState<string | null>(null);
   const [cargando, setCargando] = useState(true);
 
@@ -1288,17 +1290,17 @@ export const Lector: React.FC<LectorProps> = ({ archivo, obra, onCerrar }) => {
                   api
                     .leerArchivoBytes(rutaActual)
                     .then((b64) => {
-                      if (archivo.ruta_local === rutaActual) {
+                      if (rutaActivaRef.current === rutaActual) {
                         setBytes(base64ABytes(b64));
                       }
                     })
                     .catch(() => {
-                      if (archivo.ruta_local === rutaActual) {
+                      if (rutaActivaRef.current === rutaActual) {
                         setError(`No se pudo abrir el PDF: ${e.message}`);
                       }
                     })
                     .finally(() => {
-                      if (archivo.ruta_local === rutaActual) {
+                      if (rutaActivaRef.current === rutaActual) {
                         setCargando(false);
                       }
                     });
