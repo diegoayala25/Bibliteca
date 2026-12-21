@@ -1,0 +1,131 @@
+Quiero desarrollar un software para organizar PDF, ebooks y más libros digitales. Quiero que se pueda organizar de manera masiva, que se cambien los nombres, se organicen por autores, por títulos, fechas y más( que sean atraves de jerarquías, como decir un autor tiene muchas obras, y  cada capítulo de la obra se publicó en distintas fechas y así sucesivamente). Ahora con la extracción de datos como el autor, fechas, tipo, etc (esa función que funcione a través de internet cuando el usuario esté conectado a uno de manera automática o manual) ejemplo, digamos que tengo el PDF de la novela visual de otome Game wa Sekai o la web novela de mi villano quiere vivir, Pero quiero saber los autores (para saber si tienen otras obras dentro de mi biblioteca y los archivos que yo tengo descargado o poder buscar en internet), la fecha de publicación (saber si son recientes o llevan tiempo para que el usuario pueda darse la idea de que su obra están concluidas, en hiatus o en emisión). Pero no solo novelas, mangas. Sino también archivos como libros digitales, pdfs de universidad y otros tipos., también que las organizaciones se hagan a través de carpetas, y que esas carpetas modifiquen en las carpetas del equipo (esto como configuración, osea dependerá del usuario si lo activa o no. Ya que la opción de sincronización sirve para que no tenga que subir los archivos al software y no consuma memoria, también que tengan la opción de no leído, leyendo, terminado. Que toda la biblioteca se pueda extraer en un zip.
+Que soporte distintos formatos.
+Pero principalmente pdfs y epubs
+
+Este es el esquema **DDL (Data Definition Language) en SQL** optimizado para **SQLite**, diseñado específicamente para soportar jerarquías complejas (obras, múltiples autores, volúmenes, capítulos), control de lecturas, sincronización física de archivos y vinculación con APIs externas.
+
+```sql
+-- Activar la verificación de claves foráneas en SQLite
+PRAGMA foreign_keys = ON;
+
+-- ============================================================================
+-- 1. TABLA DE AUTORES
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS autores (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    nombre TEXT NOT NULL,
+    biografia TEXT,
+    foto_url TEXT,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ============================================================================
+-- 2. TABLA DE OBRAS / SAGAS / SERIES (Novelas, Mangas, Libros, PDFs)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS obras (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    titulo TEXT NOT NULL,
+    titulo_original TEXT,
+    tipo TEXT NOT NULL CHECK(tipo IN ('MANGA', 'LIGHT_NOVEL', 'WEB_NOVEL', 'ACADEMIC_PDF', 'BOOK', 'OTHER')),
+    estado TEXT NOT NULL DEFAULT 'UNKNOWN' CHECK(estado IN ('ONGOING', 'HIATUS', 'COMPLETED', 'CANCELLED', 'UNKNOWN')),
+    sinopsis TEXT,
+    portada_path TEXT,
+    fecha_inicio DATE,
+    fecha_fin DATE,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+-- ============================================================================
+-- 3. RELACIÓN MUCHOS A MUCHOS: OBRAS <-> AUTORES
+-- Permite que una obra tenga varios autores (ej. Autor + Ilustrador)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS obras_autores (
+    obra_id INTEGER NOT NULL,
+    autor_id INTEGER NOT NULL,
+    rol TEXT NOT NULL DEFAULT 'AUTOR' CHECK(rol IN ('AUTOR', 'ILUSTRADOR', 'TRADUCTOR', 'EDITOR')),
+    PRIMARY KEY (obra_id, autor_id, rol),
+    FOREIGN KEY (obra_id) REFERENCES obras(id) ON DELETE CASCADE,
+    FOREIGN KEY (autor_id) REFERENCES autores(id) ON DELETE CASCADE
+);
+
+-- ============================================================================
+-- 4. TABLA DE ETIQUETAS / GÉNEROS
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS etiquetas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    nombre TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS obras_etiquetas (
+    obra_id INTEGER NOT NULL,
+    etiqueta_id INTEGER NOT NULL,
+    PRIMARY KEY (obra_id, etiqueta_id),
+    FOREIGN KEY (obra_id) REFERENCES obras(id) ON DELETE CASCADE,
+    FOREIGN KEY (etiqueta_id) REFERENCES etiquetas(id) ON DELETE CASCADE
+);
+
+-- ============================================================================
+-- 5. TABLA DE ARCHIVOS FÍSICOS (Capítulos, Volúmenes, Documentos)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS archivos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    obra_id INTEGER, -- Puede ser NULL si el archivo aún no ha sido asignado a una obra
+    titulo_capitulo TEXT,
+    numero_volumen REAL, -- Permite decimales para volúmenes especiales (ej. Vol. 1.5)
+    numero_capitulo REAL,
+    ruta_local TEXT NOT NULL UNIQUE, -- Ruta absoluta en el disco
+    formato TEXT NOT NULL CHECK(formato IN ('PDF', 'EPUB', 'CBZ', 'CBR', 'MOBI', 'AZW3', 'OTHER')),
+    tamano_bytes INTEGER,
+    hash_sha256 TEXT, -- Para deduplicación y auto-reconocimiento
+    fecha_publicacion DATE,
+    estado_lectura TEXT NOT NULL DEFAULT 'NO_LEIDO' CHECK(estado_lectura IN ('NO_LEIDO', 'LEYENDO', 'TERMINADO')),
+    progreso_pagina INTEGER DEFAULT 0,
+    total_paginas INTEGER DEFAULT 0,
+    ultimo_acceso DATETIME,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (obra_id) REFERENCES obras(id) ON DELETE SET NULL
+);
+
+-- ============================================================================
+-- 6. TABLA DE METADATOS EXTERNOS (Vínculos con APIs)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS metadatos_externos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    obra_id INTEGER NOT NULL,
+    proveedor TEXT NOT NULL CHECK(proveedor IN ('MANGADEX', 'ANILIST', 'CROSSREF', 'GOOGLE_BOOKS', 'NOVELUPDATES', 'OPEN_LIBRARY')),
+    id_externo TEXT NOT NULL,
+    datos_json TEXT, -- JSON completo devuelto por la API para cache local
+    FOREIGN KEY (obra_id) REFERENCES obras(id) ON DELETE CASCADE,
+    UNIQUE(obra_id, proveedor)
+);
+
+-- ============================================================================
+-- 7. ÍNDICES DE RENDIMIENTO
+-- ============================================================================
+-- Búsqueda rápida por nombre de autor u obra
+CREATE INDEX IF NOT EXISTS idx_autores_nombre ON autores(nombre);
+CREATE INDEX IF NOT EXISTS idx_obras_titulo ON obras(titulo);
+CREATE INDEX IF NOT EXISTS idx_obras_tipo ON obras(tipo);
+
+-- Acelerar la carga del árbol jerárquico y estado de lectura
+CREATE INDEX IF NOT EXISTS idx_archivos_obra_id ON archivos(obra_id);
+CREATE INDEX IF NOT EXISTS idx_archivos_estado_lectura ON archivos(estado_lectura);
+
+-- Búsquedas por rendimiento de disco/sincronización
+CREATE INDEX IF NOT EXISTS idx_archivos_ruta ON archivos(ruta_local);
+CREATE INDEX IF NOT EXISTS idx_archivos_hash ON archivos(hash_sha256);
+
+```
+
+---
+
+### Claves del diseño
+
+1. **Relación Flexible Autores-Obras (`obras_autores`):** Permite diferenciar entre el **autor de la historia** y el **ilustrador** (muy común en Mangas y Light Novels) o múltiples autores en **artículos científicos**.
+2. **Identificación Unívoca (`hash_sha256`):** Permite reconocer si un archivo movido o renombrado fuera del programa sigue siendo el mismo.
+3. **Numeración Decimal (`numero_volumen`, `numero_capitulo`):** Soporta publicaciones intermedias como capitulos `.5` o tomos especiales.
+4. **Resiliency para Borrado Físico:** La relación entre `archivos` y `obras` utiliza `ON DELETE SET NULL`. Si eliminas una obra de la base de datos, no se pierde el registro del archivo local.
+5. **Caché JSON (`metadatos_externos`):** Almacena las respuestas raw de APIs externas para trabajar *offline* una vez sincronizado.

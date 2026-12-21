@@ -1,6 +1,37 @@
 # Registro de cambios — Endurecimiento tras la auditoría técnica
 
-**Fecha:** 2026-11-07 · **Base:** `biblioteca-digital-corregido.zip` (v0.1.0)
+**Fecha:** 2026-11-07 (v5) · 2026-12-20 (v5.1/v5.2) · **Base:** `biblioteca-digital-corregido.zip` (v0.1.0)
+
+## v5.2 — Correcciones de ejecución real y optimizaciones (2026-12-20)
+
+**Base:** `biblioteca-digital-endurecido-v5.1` (conservando `v5` y `v5.1` recuperables).
+
+### Correcciones aplicadas
+1. **DOCX (`frontend/package.json`, `frontend/src/components/Lector.tsx`):** `overrides["@xmldom/xmldom"]` revertido de `0.9.12` a `0.8.15`. `mammoth` llama a `DOMParser.parseFromString(...)` sin segundo argumento (`mimeType`), lo que en `0.9.x` rompía cualquier `.docx` con `TypeError: DOMParser.parseFromString: the provided mimeType "undefined" is not valid`. Además se pasa un slice seguro del `ArrayBuffer` (`bytes.buffer.slice(...)`) a `mammoth.convertToHtml`.
+2. **Clippy limpio de fábrica (`src-tauri/src/importer/zip_exporter.rs`):** eliminado `mut` innecesario en `let archivo = zip.finish()?;`.
+3. **Selector de archivos en Linux (`frontend/src/components/AddMenu.tsx`):** añadido filtro `"Todos los archivos"` (`extensions: ["*"]`) junto a `"Libros y documentos"` para evitar que portales XDG/KDE oculten `.cbz`/`.cbr` por mapeo MIME.
+4. **Caché de regex en escaneo (`src-tauri/src/importer/escaneo.rs`):** las 6 expresiones regulares de `extraer_volumen`, `extraer_capitulo`, `limpiar_titulo_desde_archivo` y `limpiar_titulo_busqueda` ahora se compilan una sola vez con `OnceLock<Regex>` en vez de por cada archivo.
+5. **Seguridad CBZ (`src-tauri/src/importer/comic.rs`):** `extraer_paginas_cbz` ahora aplica el mismo límite `MAX_BYTES_PAGINA` (64 MB) y lectura acotada `.take(MAX_BYTES_PAGINA + 1)` que `leer_pagina_cbz`.
+6. **RAM y seguridad en `CACHE_RAR` (`src-tauri/src/commands/lectura.rs`):** se reemplazó `.unwrap()` por recuperación de poison (`unwrap_or_else(|e| e.into_inner())`) y se libera la caché RAR anterior cuando se abre un CBZ.
+7. **Fuente única de extensiones (`src-tauri/src/watcher/mod.rs`, `src-tauri/src/telegram/mod.rs`):** ambos módulos ahora reutilizan `crate::importer::escaneo::EXTENSIONES_SOPORTADAS` (habilitando también `docx`, `txt`, `xlsx` y `xls` vía Telegram).
+8. **Bundle del frontend (`frontend/vite.config.ts`):** `manualChunks` separa `pdf`, `epub`, `office` y `vendor` para evitar un único chunk de ~1.3 MB.
+
+### Validación real ejecutada
+- **v5.1 (en máquina local Linux):** `cargo fmt`, `cargo clippy --all-targets -- -D warnings` (PASS, 0 warnings tras quitar `mut`), `cargo test` (**69/69 PASS**), `npx tsc --noEmit` (PASS), `npx vite build` (PASS).
+- **Lectores probados en GUI (v5.1):** **PDF** (336 págs., modo cascada, OK), **EPUB** (TOC y controles, OK), **TXT** (texto y controles, OK), **XLSX** (valores y filas con `read-excel-file`, OK; *limitación esperada:* sin colores, bordes ni celdas combinadas), **DOCX** (fallaba por `@xmldom/xmldom` `0.9.12` — corregido en v5.2).
+- **Pendiente de volver a ejecutar en v5.2:** `npm install` en `frontend/` (para aplicar `@xmldom/xmldom@0.8.15` al `package-lock.json`), `cargo clippy --all-targets -- -D warnings`, `cargo test`, `npx tsc --noEmit && npx vite build`, y prueba GUI de **DOCX**, **CBZ** y **CBR**.
+- **Nota `npm audit`:** el aviso de `esbuild <= 0.24.2` (`GHSA-67mh-4wv8-2f99`) afecta solo al servidor de desarrollo de Vite (`vite dev`), no al bundle compilado de Tauri. No ejecutar `npm audit fix --force` sin planear la migración de Vite 5 a Vite 8.
+
+## v5.1 — Auditoría técnica y correcciones críticas (2026-12-20)
+- `reorganizacion.rs`: cierre de lote en `diario_movimientos`, `symlink_metadata`, compensación vía `StoragePort::mover`.
+- `secretos.rs`: no sobrescribe `secret.key` corrupta o ilegible; creación atómica `create_new` (`0o600` en Unix).
+- `renamer.rs`: regex cacheado con `OnceLock`, `symlink_metadata`, rechazo de enlaces colgantes o fuera de `base`.
+- `zip_importer.rs` / `zip_exporter.rs`: temporales únicos con `create_new` + `sync_all`, validación de symlinks y nombres reservados de Windows, reconciliación explícita de duplicados.
+- `jobs.rs`: preserva porcentaje al fallar/cancelar, no sobrescribe estados terminales, evita `.lock().unwrap()`, añade `limpiar_antiguos`.
+- `db/queries.rs`: `COALESCE(archivos.titulo_capitulo, '')` en `buscar_fts`.
+- `storage/integridad.rs`: `symlink_metadata`, etiquetas de papelera sin colisión, compensación ante fallo de inserción.
+- `frontend/src/lib/tauri.ts`, `Reorganizar.tsx`, `Lector.tsx`: contratos alineados, aviso de cancelación y slice seguro de `ArrayBuffer` para `epub.js`.
+- `README.md` y `CONTRIBUTING.md` actualizados al código real.
 
 ## Informe de validación (segunda pasada, 2026-11-07)
 
