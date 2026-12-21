@@ -25,22 +25,38 @@ impl Secretos {
     /// acceso a los secretos ya cifrados.
     pub fn cargar_o_crear(dir: &Path) -> anyhow::Result<Self> {
         let ruta = dir.join("secret.key");
-        let bytes: Vec<u8> = match std::fs::read(&ruta) {
-            Ok(b) if b.len() == 32 => {
+        match std::fs::symlink_metadata(&ruta) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    anyhow::bail!(
+                        "La ruta de la clave ({}) no es un archivo regular (se rechazan enlaces simbólicos).",
+                        ruta.display()
+                    );
+                }
                 #[cfg(unix)]
                 {
                     use std::os::unix::fs::PermissionsExt;
-                    if let Ok(meta) = std::fs::symlink_metadata(&ruta) {
-                        if meta.permissions().mode() & 0o077 != 0 {
-                            eprintln!(
-                                "[secretos] advertencia: permisos demasiado abiertos en {}",
+                    if meta.permissions().mode() & 0o077 != 0 {
+                        let permisos = std::fs::Permissions::from_mode(0o600);
+                        std::fs::set_permissions(&ruta, permisos).map_err(|e| {
+                            anyhow::anyhow!(
+                                "La clave ({}) tiene permisos inseguros y no se pudieron restringir a 0600: {e}",
                                 ruta.display()
-                            );
-                        }
+                            )
+                        })?;
                     }
                 }
-                b
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                anyhow::bail!(
+                    "No se pudo inspeccionar la clave de cifrado ({}): {e}",
+                    ruta.display()
+                );
+            }
+        }
+        let bytes: Vec<u8> = match std::fs::read(&ruta) {
+            Ok(b) if b.len() == 32 => b,
             Ok(b) => {
                 anyhow::bail!(
                     "La clave de cifrado ({}) está corrupta (se esperaban 32 bytes, hay {}). No se sobrescribe automáticamente para no perder secretos existentes.",
@@ -160,5 +176,28 @@ mod tests {
             b"corrupta",
             "no debe sobrescribirse silenciosamente"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rechaza_enlace_simbolico_y_endurece_permisos() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real.key");
+        std::fs::write(&real, [7u8; 32]).unwrap();
+        let enlace = tmp.path().join("secret.key");
+        std::os::unix::fs::symlink(&real, &enlace).unwrap();
+        assert!(Secretos::cargar_o_crear(tmp.path()).is_err());
+
+        std::fs::remove_file(&enlace).unwrap();
+        std::fs::rename(&real, &enlace).unwrap();
+        std::fs::set_permissions(&enlace, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let _ = Secretos::cargar_o_crear(tmp.path()).unwrap();
+        let mode = std::fs::symlink_metadata(&enlace)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "debe quedar restringida a 0600");
     }
 }

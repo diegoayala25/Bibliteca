@@ -94,18 +94,35 @@ const UMBRAL_RANGO_PDF = 50 * 1024 * 1024;
  * que todo el documento quede sin poder abrirse.
  */
 class TransportePdf extends PDFDataRangeTransport {
+  private cancelado = false;
+
   constructor(
     private rutaLocal: string,
     longitud: number,
+    private alFallar: (error: unknown) => void,
   ) {
     super(longitud, null);
   }
 
+  cancelar(): void {
+    this.cancelado = true;
+  }
+
   requestDataRange(inicio: number, fin: number): void {
+    if (this.cancelado) return;
     api
       .leerRangoArchivo(this.rutaLocal, inicio, fin - inicio)
-      .then((b64) => this.onDataRange(inicio, base64ABytes(b64)))
-      .catch(() => this.onDataRange(inicio, new Uint8Array(0)));
+      .then((b64) => {
+        if (!this.cancelado) {
+          this.onDataRange(inicio, base64ABytes(b64));
+        }
+      })
+      .catch((err) => {
+        if (!this.cancelado) {
+          this.cancelado = true;
+          this.alFallar(err);
+        }
+      });
   }
 }
 
@@ -139,6 +156,7 @@ export const Lector: React.FC<LectorProps> = ({ archivo, obra, onCerrar }) => {
   // Solo para PDFs grandes (ver UMBRAL_RANGO_PDF); si falla, se reintenta
   // con `bytes` completos en vez de dejar el PDF sin poder abrirse.
   const [transportePdf, setTransportePdf] = useState<TransportePdf | null>(null);
+  const fallbackPdfRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [cargando, setCargando] = useState(true);
 
@@ -323,13 +341,23 @@ export const Lector: React.FC<LectorProps> = ({ archivo, obra, onCerrar }) => {
     setPaginasPdfRotas(new Set());
     setNumPaginas(null);
     setHojasExcel(null);
-    setTransportePdf(null);
+    setTransportePdf((prev) => {
+      prev?.cancelar();
+      return null;
+    });
+    fallbackPdfRef.current = false;
 
     // PDFs grandes: pedir solo los rangos de bytes que pdf.js necesita en
     // cada momento, en vez de volcar el archivo entero en memoria. Si algo
     // falla al preparar el transporte (tamaño ilegible, etc.), se cae al
     // camino de siempre sin dejar el lector sin abrir.
+    let transporteActual: TransportePdf | null = null;
     const cargarComoBytes = () => {
+      if (cancelado || fallbackPdfRef.current) return;
+      fallbackPdfRef.current = true;
+      transporteActual?.cancelar();
+      setTransportePdf(null);
+      setCargando(true);
       api
         .leerArchivoBytes(archivo.ruta_local)
         .then((b64) => {
@@ -349,7 +377,12 @@ export const Lector: React.FC<LectorProps> = ({ archivo, obra, onCerrar }) => {
         .then((tam) => {
           if (cancelado) return;
           if (tam > UMBRAL_RANGO_PDF) {
-            setTransportePdf(new TransportePdf(archivo.ruta_local, tam));
+            transporteActual = new TransportePdf(
+              archivo.ruta_local,
+              tam,
+              () => cargarComoBytes(),
+            );
+            setTransportePdf(transporteActual);
             setCargando(false);
           } else {
             cargarComoBytes();
@@ -358,6 +391,7 @@ export const Lector: React.FC<LectorProps> = ({ archivo, obra, onCerrar }) => {
         .catch(cargarComoBytes); // sin tamaño fiable, camino de siempre
       return () => {
         cancelado = true;
+        transporteActual?.cancelar();
       };
     }
 
@@ -1245,17 +1279,29 @@ export const Lector: React.FC<LectorProps> = ({ archivo, obra, onCerrar }) => {
                 }
               }}
               onLoadError={(e) => {
-                if (transportePdf) {
-                  // La lectura "por bloques" falló (p. ej. un rango que no
-                  // se pudo servir a tiempo): se reintenta con el camino de
-                  // siempre en vez de dejar el PDF sin poder abrirse.
+                if (transportePdf && !fallbackPdfRef.current) {
+                  fallbackPdfRef.current = true;
+                  transportePdf.cancelar();
+                  const rutaActual = archivo.ruta_local;
                   setTransportePdf(null);
                   setCargando(true);
                   api
-                    .leerArchivoBytes(archivo.ruta_local)
-                    .then((b64) => setBytes(base64ABytes(b64)))
-                    .catch(() => setError(`No se pudo abrir el PDF: ${e.message}`))
-                    .finally(() => setCargando(false));
+                    .leerArchivoBytes(rutaActual)
+                    .then((b64) => {
+                      if (archivo.ruta_local === rutaActual) {
+                        setBytes(base64ABytes(b64));
+                      }
+                    })
+                    .catch(() => {
+                      if (archivo.ruta_local === rutaActual) {
+                        setError(`No se pudo abrir el PDF: ${e.message}`);
+                      }
+                    })
+                    .finally(() => {
+                      if (archivo.ruta_local === rutaActual) {
+                        setCargando(false);
+                      }
+                    });
                 } else {
                   setError(`No se pudo abrir el PDF: ${e.message}`);
                 }

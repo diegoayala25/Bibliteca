@@ -2,6 +2,24 @@
 
 **Fecha:** 2026-11-07 (v5) · 2026-12-20 (v5.1/v5.2) · **Base:** `biblioteca-digital-corregido.zip` (v0.1.0)
 
+## v5.2.1 — Estabilización e integridad (2026-12-20)
+
+**Base:** `biblioteca-digital-endurecido-v5.2` (conservando `v5`, `v5.1` y `v5.2`).
+
+### Hallazgos confirmados y corregidos
+1. **JobManager (`src-tauri/src/jobs.rs`):** eliminados los dos `self.cancelaciones.lock().unwrap()` residuales en `solicitar_cancelacion()` y `listar()`. `actualizar()` ahora devuelve `Result<bool, String>`, y `completar()`/`fallar()`/`marcar_cancelado()` solo retiran la bandera de cancelación si SQLite confirmó la transición o la fila ya era terminal. Nuevas pruebas: `mutex_envenenado_no_provoca_panico` y `error_sqlite_en_transicion_terminal_conserva_bandera`.
+2. **Storage Engine (`src-tauri/src/storage/mod.rs`):** `FsStorage::verificar()` usa `symlink_metadata` y rechaza enlaces simbólicos (válidos o colgantes) como `EstadoArchivo::NoEsArchivo`. Prueba añadida en `verifica_estados` (`#[cfg(unix)]`).
+3. **Exportación ZIP (`src-tauri/src/importer/zip_exporter.rs`):** rechaza sobrescribir destinos existentes (`symlink_metadata(zip_destino)`), rechaza enlaces simbólicos en el origen y calcula **SHA-256 real durante el streaming**; si difiere del hash guardado en SQLite aborta y elimina el temporal. Nuevas pruebas: `exportar_rechaza_destino_existente` y `exportar_detecta_archivo_modificado_y_no_deja_zip`.
+4. **Secretos (`src-tauri/src/secretos.rs`):** rechaza enlaces simbólicos y archivos no regulares antes de leer `secret.key`; en Unix intenta restringir permisos abiertos a `0600` y falla explícitamente si no puede. Nueva prueba: `rechaza_enlace_simbolico_y_endurece_permisos`.
+5. **Lector PDF (`frontend/src/components/Lector.tsx`):** `TransportePdf` deja de silenciar errores IPC con `new Uint8Array(0)`; ahora soporta `cancelar()` y callback de error para disparar **una sola vez** el fallback a carga completa con protección contra respuestas tardías (`fallbackPdfRef`).
+6. **Reproducibilidad y CI (`.gitignore`, `.github/workflows/ci.yml`):** eliminado `/src-tauri/Cargo.lock` de `.gitignore` (pendiente generarlo y commitearlo en local) y añadido `cargo check --all-targets` + `node-version: 22` en CI.
+
+### Acciones obligatorias en tu repositorio local (no ejecutables desde este entorno)
+1. **Sincronizar `frontend/package-lock.json`:** ejecutar `cd frontend && npm install && npm ls @xmldom/xmldom && npm ci && npm run build && npm audit --omit=dev`. (En este entorno no hay acceso a internet ni `npm` con caché para regenerar el lockfile real.)
+2. **Generar `Cargo.lock`, formatear y validar backend:** ejecutar `cd src-tauri && cargo fmt && cargo fmt --check && cargo check --all-targets && cargo clippy --all-targets -- -D warnings && cargo test`.
+3. **Higiene del repositorio en GitHub:** archivar o retirar la copia duplicada `biblioteca-digital-endurecido-v5/` bajo `docs/archivo/v5-original/` para que exista una sola fuente de código activa.
+4. **Pruebas pendientes:** PDFs de 51/100/300 MB con errores IPC/truncado, bibliotecas de 100/1.000/10.000 archivos, migraciones desde DB antiguas y lectores DOCX/CBZ/CBR tras sincronizar `@xmldom/xmldom`.
+
 ## v5.2 — Correcciones de ejecución real y optimizaciones (2026-12-20)
 
 **Base:** `biblioteca-digital-endurecido-v5.1` (conservando `v5` y `v5.1` recuperables).

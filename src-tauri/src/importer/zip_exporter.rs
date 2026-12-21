@@ -1,7 +1,8 @@
 use rusqlite::Connection;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::fs::File;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
@@ -15,6 +16,13 @@ pub fn exportar_a_zip(
     ids_seleccionados: Option<&[i64]>,
     zip_destino: &Path,
 ) -> anyhow::Result<()> {
+    // Nunca sobrescribir un archivo existente de forma silenciosa.
+    if std::fs::symlink_metadata(zip_destino).is_ok() {
+        anyhow::bail!(
+            "El archivo de destino "{}" ya existe. Elige otro nombre.",
+            zip_destino.display()
+        );
+    }
     let filtro = ids_seleccionados
         .map(|ids| {
             let placeholders = ids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
@@ -78,16 +86,40 @@ pub fn exportar_a_zip(
             .unwrap_or_else(|| format!("archivo_{archivo_id}"));
         let ruta_zip_interna = format!("archivos/{archivo_id}_{nombre_archivo}");
 
-        // Un archivo que ya no existe en disco no se incluye NI se lista
-        // en el manifiesto: antes se listaba igual y la importación creaba
-        // un registro apuntando a un archivo inexistente.
-        if !ruta_origen.is_file() {
+        // Rechaza faltantes, directorios y enlaces simbólicos (lstat).
+        let Ok(meta_origen) = std::fs::symlink_metadata(ruta_origen) else {
+            continue;
+        };
+        if meta_origen.file_type().is_symlink() || !meta_origen.is_file() {
             continue;
         }
+        let hash_bd: Option<String> = row.get(7)?;
         zip.start_file(&ruta_zip_interna, options)?;
-        // Copia en streaming (antes read_to_end cargaba el archivo entero en RAM).
+        // Copia en streaming calculando SHA-256 real sobre los mismos bytes
+        // enviados al ZIP: si el archivo cambió fuera de la app, se aborta
+        // la exportación para no emitir un manifiesto incoherente.
         let mut f = File::open(ruta_origen)?;
-        std::io::copy(&mut f, &mut zip)?;
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = f.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            zip.write_all(&buf[..n])?;
+        }
+        let hash_real = format!("{:x}", hasher.finalize());
+        if let Some(esperado) = hash_bd.as_deref() {
+            if !esperado.is_empty() && !hash_real.eq_ignore_ascii_case(esperado) {
+                drop(zip);
+                let _ = std::fs::remove_file(&tmp_zip);
+                anyhow::bail!(
+                    "El archivo "{}" fue modificado en disco (SHA-256 distinto al registrado). Ejecuta la verificación de integridad antes de exportar.",
+                    ruta_origen.display()
+                );
+            }
+        }
 
         archivos_json.push(json!({
             "archivo_id": archivo_id,
@@ -97,7 +129,7 @@ pub fn exportar_a_zip(
             "numero_volumen": row.get::<_, Option<f64>>(3)?,
             "numero_capitulo": row.get::<_, Option<f64>>(4)?,
             "formato": row.get::<_, String>(6)?,
-            "hash_sha256": row.get::<_, Option<String>>(7)?,
+            "hash_sha256": hash_real,
             "fecha_publicacion": row.get::<_, Option<String>>(8)?,
             "estado_lectura": row.get::<_, String>(9)?,
             "progreso_pagina": row.get::<_, i64>(10)?,
@@ -158,10 +190,59 @@ pub fn exportar_a_zip(
         let _ = std::fs::remove_file(&tmp_zip);
         return Err(e);
     }
+    if std::fs::symlink_metadata(zip_destino).is_ok() {
+        let _ = std::fs::remove_file(&tmp_zip);
+        anyhow::bail!(
+            "El archivo de destino "{}" apareció durante la exportación.",
+            zip_destino.display()
+        );
+    }
     if let Err(e) = std::fs::rename(&tmp_zip, zip_destino) {
         let _ = std::fs::remove_file(&tmp_zip);
         return Err(e.into());
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exportar_rechaza_destino_existente() {
+        let tmp = tempfile::tempdir().unwrap();
+        let conn = crate::db::abrir_en_memoria().unwrap();
+        let destino = tmp.path().join("existente.zip");
+        std::fs::write(&destino, b"no sobrescribir").unwrap();
+
+        let err = exportar_a_zip(&conn, None, &destino).unwrap_err();
+        assert!(err.to_string().contains("ya existe"));
+        assert_eq!(std::fs::read(&destino).unwrap(), b"no sobrescribir");
+    }
+
+    #[test]
+    fn exportar_detecta_archivo_modificado_y_no_deja_zip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let conn = crate::db::abrir_en_memoria().unwrap();
+        let libro = tmp.path().join("libro.txt");
+        std::fs::write(&libro, b"contenido alterado").unwrap();
+        conn.execute(
+            "INSERT INTO obras (titulo, tipo, estado) VALUES ('Test', 'BOOK', 'READING')",
+            [],
+        )
+        .unwrap();
+        let obra_id = conn.last_insert_rowid();
+        conn.execute(
+            "INSERT INTO archivos (obra_id, ruta_local, formato, hash_sha256)
+             VALUES (?1, ?2, 'TXT', 'deadbeef')",
+            rusqlite::params![obra_id, libro.to_string_lossy().to_string()],
+        )
+        .unwrap();
+
+        let destino = tmp.path().join("salida.zip");
+        let err = exportar_a_zip(&conn, None, &destino).unwrap_err();
+        assert!(err.to_string().contains("modificado en disco"));
+        assert!(!destino.exists(), "no debe crear un ZIP incoherente");
+    }
 }

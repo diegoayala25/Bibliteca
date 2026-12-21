@@ -103,7 +103,7 @@ impl<R: tauri::Runtime> AsaJob<R> {
     pub fn progreso(&self, porcentaje: i64, mensaje: impl Into<String>) {
         let pct = porcentaje.clamp(0, 100);
         self.ultimo_porcentaje.store(pct, Ordering::Relaxed);
-        self.manager.actualizar(
+        let _ = self.manager.actualizar(
             self.id,
             &self.tipo,
             EstadoJob::EnProgreso,
@@ -112,54 +112,39 @@ impl<R: tauri::Runtime> AsaJob<R> {
         );
     }
 
+    fn finalizar(&self, estado: EstadoJob, porcentaje: i64, mensaje: String) {
+        // Solo retira la bandera de cancelación si SQLite confirmó la
+        // transición (Ok(true)) o la fila ya estaba terminal (Ok(false)).
+        // Si la persistencia falla (Err), se conserva para que el usuario
+        // pueda seguir solicitando cancelación en esta sesión.
+        if self
+            .manager
+            .actualizar(self.id, &self.tipo, estado, porcentaje, Some(mensaje))
+            .is_ok()
+        {
+            self.manager
+                .cancelaciones
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.id);
+        }
+    }
+
     pub fn completar(&self, mensaje: impl Into<String>) {
         self.ultimo_porcentaje.store(100, Ordering::Relaxed);
-        self.manager.actualizar(
-            self.id,
-            &self.tipo,
-            EstadoJob::Completado,
-            100,
-            Some(mensaje.into()),
-        );
-        self.manager
-            .cancelaciones
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.id);
+        self.finalizar(EstadoJob::Completado, 100, mensaje.into());
     }
 
     pub fn fallar(&self, mensaje: impl Into<String>) {
         let pct = self.ultimo_porcentaje.load(Ordering::Relaxed);
-        self.manager.actualizar(
-            self.id,
-            &self.tipo,
-            EstadoJob::Fallido,
-            pct,
-            Some(mensaje.into()),
-        );
-        self.manager
-            .cancelaciones
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.id);
+        self.finalizar(EstadoJob::Fallido, pct, mensaje.into());
     }
 
     /// Se llama cuando el propio trabajo detecta `cancelado() == true` y
     /// decide detenerse (la cancelación nunca interrumpe nada por sí sola).
     pub fn marcar_cancelado(&self, mensaje: impl Into<String>) {
         let pct = self.ultimo_porcentaje.load(Ordering::Relaxed);
-        self.manager.actualizar(
-            self.id,
-            &self.tipo,
-            EstadoJob::Cancelado,
-            pct,
-            Some(mensaje.into()),
-        );
-        self.manager
-            .cancelaciones
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.id);
+        self.finalizar(EstadoJob::Cancelado, pct, mensaje.into());
     }
 }
 
@@ -223,28 +208,28 @@ impl<R: tauri::Runtime> JobManager<R> {
         estado: EstadoJob,
         porcentaje: i64,
         mensaje: Option<String>,
-    ) {
-        let conn = match self.pool.get() {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("[jobs] no se pudo obtener conexión para actualizar trabajo #{id}: {e}");
-                return;
-            }
-        };
+    ) -> Result<bool, String> {
+        let conn = self.pool.get().map_err(|e| {
+            let msg = format!("no se pudo obtener conexión para actualizar trabajo #{id}: {e}");
+            eprintln!("[jobs] {msg}");
+            msg
+        })?;
         let pct = porcentaje.clamp(0, 100);
         // No permitir que una actualización tardía sobrescriba un estado terminal.
-        match conn.execute(
-            "UPDATE trabajos SET estado = ?1, porcentaje = ?2, mensaje = ?3,
-             actualizado_en = CURRENT_TIMESTAMP
-             WHERE id = ?4 AND estado NOT IN ('COMPLETADO', 'FALLIDO', 'CANCELADO')",
-            params![estado.codigo(), pct, mensaje.as_deref(), id],
-        ) {
-            Ok(0) => return,
-            Ok(_) => {}
-            Err(e) => {
-                eprintln!("[jobs] no se pudo persistir estado del trabajo #{id}: {e}");
-                return;
-            }
+        let filas = conn
+            .execute(
+                "UPDATE trabajos SET estado = ?1, porcentaje = ?2, mensaje = ?3,
+                 actualizado_en = CURRENT_TIMESTAMP
+                 WHERE id = ?4 AND estado NOT IN ('COMPLETADO', 'FALLIDO', 'CANCELADO')",
+                params![estado.codigo(), pct, mensaje.as_deref(), id],
+            )
+            .map_err(|e| {
+                let msg = format!("no se pudo persistir estado del trabajo #{id}: {e}");
+                eprintln!("[jobs] {msg}");
+                msg
+            })?;
+        if filas == 0 {
+            return Ok(false);
         }
         EventoDominio::TrabajoActualizado(PayloadTrabajoActualizado {
             id,
@@ -254,6 +239,7 @@ impl<R: tauri::Runtime> JobManager<R> {
             mensaje,
         })
         .emitir(&self.app);
+        Ok(true)
     }
 
     /// Elimina trabajos terminales más antiguos que `dias` días.
@@ -272,7 +258,12 @@ impl<R: tauri::Runtime> JobManager<R> {
     /// Pide cancelar un trabajo en curso. No lo detiene por sí solo: el
     /// trabajo debe consultar `AsaJob::cancelado()` entre pasos.
     pub fn solicitar_cancelacion(&self, id: i64) -> bool {
-        if let Some(bandera) = self.cancelaciones.lock().unwrap().get(&id) {
+        if let Some(bandera) = self
+            .cancelaciones
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+        {
             bandera.store(true, Ordering::Relaxed);
             true
         } else {
@@ -288,8 +279,13 @@ impl<R: tauri::Runtime> JobManager<R> {
                  FROM trabajos ORDER BY id DESC LIMIT ?1",
             )
             .map_err(|e| e.to_string())?;
-        let cancelables: std::collections::HashSet<i64> =
-            self.cancelaciones.lock().unwrap().keys().copied().collect();
+        let cancelables: std::collections::HashSet<i64> = self
+            .cancelaciones
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .copied()
+            .collect();
         let v = stmt
             .query_map(params![limite], |r| {
                 let id: i64 = r.get(0)?;
@@ -414,5 +410,43 @@ mod tests {
         assert_eq!(trabajos[0].estado, EstadoJob::Fallido);
         assert_eq!(trabajos[0].porcentaje, 63);
         assert_eq!(trabajos[0].mensaje.as_deref(), Some("error de disco"));
+    }
+
+    #[test]
+    fn mutex_envenenado_no_provoca_panico() {
+        let m = manager();
+        let asa = m.crear("Importacion").unwrap();
+        let mutex = m.cancelaciones.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = mutex.lock().unwrap();
+            panic!("envenenamiento intencional");
+        })
+        .join();
+
+        assert!(m.solicitar_cancelacion(asa.id()));
+        assert!(asa.cancelado());
+        let lista = m.listar(10).unwrap();
+        assert_eq!(lista.len(), 1);
+        assert!(lista[0].cancelable);
+        asa.marcar_cancelado("cancelado tras poison");
+        assert!(!m.solicitar_cancelacion(asa.id()));
+    }
+
+    #[test]
+    fn error_sqlite_en_transicion_terminal_conserva_bandera() {
+        let m = manager();
+        let asa = m.crear("Exportacion").unwrap();
+        // Fuerza un error SQLite al actualizar la fila en `trabajos`.
+        m.pool
+            .get()
+            .unwrap()
+            .execute_batch("DROP TABLE trabajos;")
+            .unwrap();
+
+        asa.completar("debería fallar al persistir");
+        assert!(
+            m.solicitar_cancelacion(asa.id()),
+            "si SQLite falla, la bandera de cancelación no debe retirarse"
+        );
     }
 }

@@ -45,10 +45,12 @@ impl StoragePort for FsStorage {
     }
 
     fn verificar(&self, ruta: &Path, tamano: Option<i64>, hash: Option<&str>) -> EstadoArchivo {
-        let Ok(meta) = std::fs::metadata(ruta) else {
+        // `symlink_metadata` (lstat): un enlace simbólico hacia un archivo
+        // regular NO debe tratarse automáticamente como archivo válido.
+        let Ok(meta) = std::fs::symlink_metadata(ruta) else {
             return EstadoArchivo::Faltante;
         };
-        if !meta.is_file() {
+        if meta.file_type().is_symlink() || !meta.is_file() {
             return EstadoArchivo::NoEsArchivo;
         }
         if let Some(t) = tamano {
@@ -153,6 +155,24 @@ mod tests {
             s.verificar(tmp.path(), None, None),
             EstadoArchivo::NoEsArchivo
         );
+        #[cfg(unix)]
+        {
+            let enlace_valido = tmp.path().join("link_ok.pdf");
+            std::os::unix::fs::symlink(&f, &enlace_valido).unwrap();
+            assert_eq!(
+                s.verificar(&enlace_valido, None, None),
+                EstadoArchivo::NoEsArchivo,
+                "un enlace simbólico hacia un archivo regular no es válido"
+            );
+            let enlace_colgante = tmp.path().join("link_roto.pdf");
+            std::os::unix::fs::symlink(tmp.path().join("no_existe.pdf"), &enlace_colgante)
+                .unwrap();
+            assert_eq!(
+                s.verificar(&enlace_colgante, None, None),
+                EstadoArchivo::NoEsArchivo,
+                "un enlace simbólico colgante debe rechazarse"
+            );
+        }
     }
 
     #[test]
