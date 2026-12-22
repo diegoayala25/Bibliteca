@@ -1,0 +1,62 @@
+From dc90f67e94782e4bfb8b9e59234916f56e88a20a Mon Sep 17 00:00:00 2001
+From: "Auditoria v5.2.2" <auditoria@local>
+Date: Tue, 22 Dec 2026 00:18:59 +0000
+Subject: [PATCH 3/8] fix(backend): restaura el helper de pruebas
+ abrir_en_memoria y corrige un valor invalido en un test
+
+cargo check --all-targets fallaba (E0425): los tests de zip_exporter.rs
+llaman a crate::db::abrir_en_memoria(), funcion que no existia en
+db/mod.rs. Se anade (#[cfg(test)]): abre una Connection SQLite ':memory:'
+y corre las migraciones reales, sin WAL (no aplica en memoria).
+
+Al correr la suite con el helper ya presente aparecio un segundo defecto,
+tambien sin probar hasta ahora: el test
+exportar_detecta_archivo_modificado_y_no_deja_zip insertaba
+obras.estado = 'READING', valor que nunca fue valido para esa columna
+(CHECK exige ONGOING|HIATUS|COMPLETED|CANCELLED|UNKNOWN; 'READING'
+corresponde al vocabulario de archivos.estado_lectura, una columna
+distinta). Se corrige al valor valido 'ONGOING'.
+---
+ src-tauri/src/db/mod.rs                | 12 ++++++++++++
+ src-tauri/src/importer/zip_exporter.rs |  2 +-
+ 2 files changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/src-tauri/src/db/mod.rs b/src-tauri/src/db/mod.rs
+index 69fea0d..453e8d2 100644
+--- a/src-tauri/src/db/mod.rs
++++ b/src-tauri/src/db/mod.rs
+@@ -38,6 +38,18 @@ pub fn init_pool(db_path: &Path) -> anyhow::Result<Pool> {
+     Ok(pool)
+ }
+ 
++/// Abre una base de datos SQLite en memoria con el esquema ya migrado,
++/// para usar en pruebas unitarias que necesitan una `Connection` real
++/// (no un pool) sin tocar el disco. No aplica `apply_pragmas`: el modo
++/// WAL no existe para `:memory:` y las pruebas no necesitan los demás
++/// ajustes de concurrencia pensados para un pool compartido.
++#[cfg(test)]
++pub(crate) fn abrir_en_memoria() -> anyhow::Result<Connection> {
++    let mut conn = Connection::open_in_memory()?;
++    ejecutar_migraciones(&mut conn)?;
++    Ok(conn)
++}
++
+ /// Reconstruye los índices FTS5 "externos" (content=...) desde sus tablas
+ /// de origen. Imprescindible después de recrear una tabla (DROP + RENAME):
+ /// el índice conserva entradas de las filas viejas y puede devolver
+diff --git a/src-tauri/src/importer/zip_exporter.rs b/src-tauri/src/importer/zip_exporter.rs
+index 2ed6674..505703b 100644
+--- a/src-tauri/src/importer/zip_exporter.rs
++++ b/src-tauri/src/importer/zip_exporter.rs
+@@ -240,7 +240,7 @@ mod tests {
+         let libro = tmp.path().join("libro.txt");
+         std::fs::write(&libro, b"contenido alterado").unwrap();
+         conn.execute(
+-            "INSERT INTO obras (titulo, tipo, estado) VALUES ('Test', 'BOOK', 'READING')",
++            "INSERT INTO obras (titulo, tipo, estado) VALUES ('Test', 'BOOK', 'ONGOING')",
+             [],
+         )
+         .unwrap();
+-- 
+2.43.0
+

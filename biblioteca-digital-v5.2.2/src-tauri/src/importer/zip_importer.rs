@@ -165,7 +165,12 @@ fn verificar_sin_enlaces_en_ruta(base: &Path, relativa: &str) -> Result<(), Stri
             }
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
-            Err(e) => return Err(format!("No se pudo inspeccionar \"{}\": {e}", actual.display())),
+            Err(e) => {
+                return Err(format!(
+                    "No se pudo inspeccionar \"{}\": {e}",
+                    actual.display()
+                ))
+            }
         }
     }
     Ok(())
@@ -180,19 +185,46 @@ fn verificar_sin_enlaces_en_ruta(base: &Path, relativa: &str) -> Result<(), Stri
 /// anterior sí lo hacía, creando carpetas en cualquier parte del disco
 /// antes de siquiera comprobar si la ruta era maliciosa).
 fn es_ruta_segura(ruta_relativa: &str) -> bool {
-    if ruta_relativa.is_empty() || ruta_relativa.contains('\0') || ruta_relativa.contains('\\') || ruta_relativa.contains(':') {
+    if ruta_relativa.is_empty()
+        || ruta_relativa.contains('\0')
+        || ruta_relativa.contains('\\')
+        || ruta_relativa.contains(':')
+    {
         return false;
     }
     let ruta = Path::new(ruta_relativa);
     ruta.components().all(|c| match c {
         std::path::Component::Normal(s) => {
             let texto = s.to_string_lossy();
-            let base = texto.split('.').next().unwrap_or(&texto).to_ascii_uppercase();
+            let base = texto
+                .split('.')
+                .next()
+                .unwrap_or(&texto)
+                .to_ascii_uppercase();
             !matches!(
                 base.as_str(),
-                "CON" | "PRN" | "AUX" | "NUL"
-                    | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
-                    | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+                "CON"
+                    | "PRN"
+                    | "AUX"
+                    | "NUL"
+                    | "COM1"
+                    | "COM2"
+                    | "COM3"
+                    | "COM4"
+                    | "COM5"
+                    | "COM6"
+                    | "COM7"
+                    | "COM8"
+                    | "COM9"
+                    | "LPT1"
+                    | "LPT2"
+                    | "LPT3"
+                    | "LPT4"
+                    | "LPT5"
+                    | "LPT6"
+                    | "LPT7"
+                    | "LPT8"
+                    | "LPT9"
             )
         }
         _ => false,

@@ -240,7 +240,7 @@ mod tests {
         let libro = tmp.path().join("libro.txt");
         std::fs::write(&libro, b"contenido alterado").unwrap();
         conn.execute(
-            "INSERT INTO obras (titulo, tipo, estado) VALUES ('Test', 'BOOK', 'READING')",
+            "INSERT INTO obras (titulo, tipo, estado) VALUES ('Test', 'BOOK', 'ONGOING')",
             [],
         )
         .unwrap();

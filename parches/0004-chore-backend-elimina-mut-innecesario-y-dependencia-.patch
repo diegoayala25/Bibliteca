@@ -1,0 +1,44 @@
+From 1d3a4b33e346d9c1005eae8bf51e062da253e1cb Mon Sep 17 00:00:00 2001
+From: "Auditoria v5.2.2" <auditoria@local>
+Date: Tue, 22 Dec 2026 00:19:02 +0000
+Subject: [PATCH 4/8] chore(backend): elimina mut innecesario y dependencia
+ thiserror sin uso
+
+- secretos.rs: leer_clave_desde_archivo recibia 'mut file' sin necesitarlo
+  (File::set_permissions y File::take toman &self/self, no &mut self).
+  Warning de cargo check.
+- Cargo.toml: 'thiserror' estaba declarada en [dependencies] sin un solo
+  uso en src/. Warning de 'unused_dependencies'. Se elimina.
+---
+ src-tauri/Cargo.toml      | 1 -
+ src-tauri/src/secretos.rs | 2 +-
+ 2 files changed, 1 insertion(+), 2 deletions(-)
+
+diff --git a/src-tauri/Cargo.toml b/src-tauri/Cargo.toml
+index 972b57c..1f21e40 100644
+--- a/src-tauri/Cargo.toml
++++ b/src-tauri/Cargo.toml
+@@ -27,7 +27,6 @@ walkdir = "2.5"
+ sha2 = "0.10"
+ regex = "1.10"
+ chrono = { version = "0.4", features = ["serde"] }
+-thiserror = "1.0"
+ anyhow = "1.0"
+ base64 = "0.22"
+ aes-gcm = "0.10"
+diff --git a/src-tauri/src/secretos.rs b/src-tauri/src/secretos.rs
+index d10ed87..2888cfb 100644
+--- a/src-tauri/src/secretos.rs
++++ b/src-tauri/src/secretos.rs
+@@ -23,7 +23,7 @@ impl Secretos {
+     /// (tamaño distinto de 32 bytes) o no se puede leer (permisos/IO), NO lo
+     /// sobrescribe silenciosamente: devuelve un error para evitar perder el
+     /// acceso a los secretos ya cifrados.
+-    fn leer_clave_desde_archivo(ruta: &Path, mut file: std::fs::File) -> anyhow::Result<Vec<u8>> {
++    fn leer_clave_desde_archivo(ruta: &Path, file: std::fs::File) -> anyhow::Result<Vec<u8>> {
+         use std::io::Read;
+         let meta = file.metadata()?;
+         if !meta.is_file() {
+-- 
+2.43.0
+

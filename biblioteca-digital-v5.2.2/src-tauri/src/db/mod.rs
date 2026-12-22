@@ -38,6 +38,18 @@ pub fn init_pool(db_path: &Path) -> anyhow::Result<Pool> {
     Ok(pool)
 }
 
+/// Abre una base de datos SQLite en memoria con el esquema ya migrado,
+/// para usar en pruebas unitarias que necesitan una `Connection` real
+/// (no un pool) sin tocar el disco. No aplica `apply_pragmas`: el modo
+/// WAL no existe para `:memory:` y las pruebas no necesitan los demás
+/// ajustes de concurrencia pensados para un pool compartido.
+#[cfg(test)]
+pub(crate) fn abrir_en_memoria() -> anyhow::Result<Connection> {
+    let mut conn = Connection::open_in_memory()?;
+    ejecutar_migraciones(&mut conn)?;
+    Ok(conn)
+}
+
 /// Reconstruye los índices FTS5 "externos" (content=...) desde sus tablas
 /// de origen. Imprescindible después de recrear una tabla (DROP + RENAME):
 /// el índice conserva entradas de las filas viejas y puede devolver

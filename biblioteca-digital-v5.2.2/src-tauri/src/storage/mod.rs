@@ -244,8 +244,7 @@ mod tests {
                 "un enlace simbólico hacia un archivo regular no es válido"
             );
             let enlace_colgante = tmp.path().join("link_roto.pdf");
-            std::os::unix::fs::symlink(tmp.path().join("no_existe.pdf"), &enlace_colgante)
-                .unwrap();
+            std::os::unix::fs::symlink(tmp.path().join("no_existe.pdf"), &enlace_colgante).unwrap();
             assert_eq!(
                 s.verificar(&enlace_colgante, None, None),
                 EstadoArchivo::NoEsArchivo,

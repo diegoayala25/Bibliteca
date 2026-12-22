@@ -1,0 +1,21 @@
+Biblioteca Digital v5.2.2 — versión estabilizada
+=================================================
+
+Esta carpeta contiene:
+
+- biblioteca-digital-v5.2.2/   -> el código fuente completo ya corregido
+  (equivale a la rama fix/v5.2.2-estabilizacion, commit HEAD, sin .git).
+- parches/                     -> los mismos 8 cambios como parches .patch
+  individuales (git format-patch), por si prefieres aplicarlos uno a uno
+  sobre tu propio checkout en vez de reemplazar archivos.
+
+Para aplicar los parches sobre tu repo local en vez de usar la carpeta
+de código ya corregida:
+
+    cd tu-checkout-de-Bibliteca
+    git checkout -b fix/v5.2.2-estabilizacion
+    git am /ruta/a/parches/*.patch
+
+Ver REGISTRO_DE_CAMBIOS.md dentro de biblioteca-digital-v5.2.2/ para el
+detalle de qué se corrigió, qué se verificó con npm/cargo reales, y qué
+queda pendiente de validación.

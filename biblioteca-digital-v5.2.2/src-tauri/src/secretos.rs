@@ -23,7 +23,7 @@ impl Secretos {
     /// (tamaño distinto de 32 bytes) o no se puede leer (permisos/IO), NO lo
     /// sobrescribe silenciosamente: devuelve un error para evitar perder el
     /// acceso a los secretos ya cifrados.
-    fn leer_clave_desde_archivo(ruta: &Path, mut file: std::fs::File) -> anyhow::Result<Vec<u8>> {
+    fn leer_clave_desde_archivo(ruta: &Path, file: std::fs::File) -> anyhow::Result<Vec<u8>> {
         use std::io::Read;
         let meta = file.metadata()?;
         if !meta.is_file() {

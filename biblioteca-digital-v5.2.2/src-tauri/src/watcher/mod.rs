@@ -12,8 +12,7 @@ fn es_extension_soportada(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .map(|e| {
-            crate::importer::escaneo::EXTENSIONES_SOPORTADAS
-                .contains(&e.to_lowercase().as_str())
+            crate::importer::escaneo::EXTENSIONES_SOPORTADAS.contains(&e.to_lowercase().as_str())
         })
         .unwrap_or(false)
 }

@@ -1,6 +1,85 @@
 # Registro de cambios — Endurecimiento tras la auditoría técnica
 
-**Fecha:** 2026-11-07 (v5) · 2026-12-20 (v5.1/v5.2) · **Base:** `biblioteca-digital-corregido.zip` (v0.1.0)
+**Fecha:** 2026-11-07 (v5) · 2026-12-20 (v5.1/v5.2) · 2026-12-21/22 (v5.2.2, ver abajo) · **Base:** `biblioteca-digital-corregido.zip` (v0.1.0)
+
+## v5.2.2 (continuación) — Cierre de lo que quedó "pendiente de ejecución local" (2026-12-21/22)
+
+Esta entrada documenta trabajo ejecutado con `npm`, `cargo`, `rustfmt` y
+`clippy` reales (entorno con red limitada a los registros de paquetes y
+toolchain Rust instalado ad hoc, ver nota al final). Reemplaza los puntos
+de la sección anterior marcados como "pendiente de ejecución local".
+
+### Implementado y probado automáticamente
+- **`frontend/package-lock.json`:** `npm ci` fallaba (lockfile desincronizado
+  del override `@xmldom/xmldom`: pedía `0.8.15`, el lockfile traía `0.9.12`,
+  fuera del rango que Mammoth declara soportar). Regenerado con
+  `npm install --package-lock-only`. Verificado: `npm ci` ✅, `npm run build` ✅,
+  `npm audit --omit=dev --audit-level=high` ✅ (0 vulnerabilidades).
+- **`frontend/vite.config.ts`:** `npm run build` fallaba por separado (hallazgo
+  nuevo, no estaba en el encargo): `manualChunks` referenciaba el paquete
+  `read-excel-file` sin subruta; esa librería ya no tiene entrada raíz en
+  `exports`. Corregido a `read-excel-file/universal-single-thread` (la
+  subruta que ya usa `Lector.tsx`).
+- **`src-tauri/src/db/mod.rs`:** `cargo check --all-targets` fallaba
+  (E0425, función no encontrada): faltaba `abrir_en_memoria()`, usada por
+  los tests de `zip_exporter.rs`. Añadida (`#[cfg(test)]`): SQLite `:memory:`
+  + migraciones reales.
+- **`src-tauri/src/importer/zip_exporter.rs`:** al poder correr por fin esa
+  suite, `exportar_detecta_archivo_modificado_y_no_deja_zip` fallaba en
+  runtime: insertaba `obras.estado = 'READING'`, valor que **nunca** fue
+  válido para esa columna (confundía `obras.estado`, estado de publicación,
+  con `archivos.estado_lectura`). Corregido a `'ONGOING'`. Este test nunca
+  se había ejecutado con éxito en el historial del repo (dependía de la
+  función que faltaba).
+- **`src-tauri/src/secretos.rs`, `src-tauri/Cargo.toml`:** warning
+  `unused_mut` y dependencia `thiserror` sin un solo uso en `src/`; ambos
+  corregidos.
+- **`src-tauri/Cargo.lock`:** no existía versionado. Generado (formato v4,
+  cargo 1.100) y confirmado que `cargo check --locked --all-targets`
+  funciona con él.
+- **`cargo fmt --check`:** fallaba en 7 archivos (solo envoltura de líneas
+  largas, sin cambios de lógica). Aplicado `cargo fmt`.
+- **`cargo clippy --locked --all-targets -- -D warnings`:** limpio, 0 warnings.
+- **`cargo test --locked`:** ejecutada la suite completa **antes** de la
+  corrección anterior: 73 aprobados, 1 fallido (el de `obras.estado`, ver
+  arriba) — es el resultado real que motivó ese fix. **No se pudo re-ejecutar
+  la suite completa después del fix**: el entorno de este agente se quedó sin
+  espacio en disco al recompilar el stack GTK/WebKit2GTK completo que Tauri
+  enlaza incluso para tests (`[dev-dependencies] tauri = { features = ["test"] }`
+  arrastra `wry`/`tao`/`webkit2gtk-sys` en Linux). El fix es una corrección de
+  un literal de un solo carácter de enum contra un `CHECK` ya leído
+  directamente del esquema (`migrations/0001_init.sql`), por lo que se considera
+  de bajo riesgo, pero **queda pendiente de validación en CI** (que sí tiene
+  recursos de sobra para este build).
+- **`.github/workflows/ci.yml`:** acciones de terceros (`actions/checkout`,
+  `actions/setup-node`, `dtolnay/rust-toolchain@stable`) fijadas a SHA de
+  commit en vez de tags/ramas movibles; añadido `--locked` a
+  `cargo check`/`clippy`/`test` en CI (antes no lo llevaban, pese a que ahora
+  sí existe `Cargo.lock` para hacerlo cumplir).
+
+### Pendiente de validación (no ejecutable en este entorno)
+- Re-ejecución de `cargo test --locked` tras el último fix (ver nota de disco
+  arriba) — pedir a CI que confirme.
+- Fase 6 completa del encargo: PDF >50 MB, EPUB/DOCX/XLSX/CBZ/CBR reales,
+  Telegram, watcher, reorganización, papelera, migraciones de DBs antiguas:
+  nada de esto se ejecutó contra archivos reales ni interfaz gráfica en esta
+  sesión; no se declara "probado", solo lo que `cargo test`/`npm` cubren como
+  unitarios (ver lista de arriba).
+- Auditoría línea por línea de TOCTOU en `storage/mod.rs`/`renamer.rs` más
+  allá de lo que ya cubren sus tests existentes (`rechaza_enlace_colgante_en_destino`,
+  `destino_no_escapa_de_la_base`, etc., todos en verde): no se añadió hardening
+  nuevo en esta sesión, solo se confirmó que el existente compila, pasa
+  clippy y pasa sus tests.
+- Comparación detallada de `biblioteca-digital-endurecido-v5/` más allá de
+  confirmar que ningún archivo es exclusivo de esa carpeta (todo lo que
+  contiene tiene una versión más nueva en el árbol activo); se recomienda
+  archivarla fuera del árbol de trabajo pero no se ejecuta esa acción aquí.
+
+**Nota de entorno:** esta sesión instaló Rust 1.100 vía conda-forge porque
+el `rustc` 1.75 de los repositorios `apt` del contenedor es demasiado
+antiguo para el árbol de dependencias actual (`edition2024` en una
+dependencia transitiva). El runner real de GitHub Actions usa
+`dtolnay/rust-toolchain@stable`, que no tiene este problema.
 
 ## v5.2.2 — Corrección sintáctica ZIP, eliminación de TOCTOU y guard RAII (2026-12-21)
 

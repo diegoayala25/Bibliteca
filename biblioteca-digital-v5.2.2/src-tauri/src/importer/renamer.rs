@@ -149,9 +149,12 @@ pub fn destino_dentro_de_base(base: &Path, relativa: &Path) -> Result<PathBuf, S
     let meta_existente = std::fs::symlink_metadata(existente)
         .map_err(|e| format!("No se pudo inspeccionar la ruta de destino: {e}"))?;
     if meta_existente.file_type().is_symlink() {
-        let resuelto = existente
-            .canonicalize()
-            .map_err(|_| format!("Enlace simbólico colgante o inválido en \"{}\".", existente.display()))?;
+        let resuelto = existente.canonicalize().map_err(|_| {
+            format!(
+                "Enlace simbólico colgante o inválido en \"{}\".",
+                existente.display()
+            )
+        })?;
         if !resuelto.starts_with(&base_canon) {
             return Err(format!(
                 "El enlace simbólico \"{}\" apunta fuera de la carpeta base.",

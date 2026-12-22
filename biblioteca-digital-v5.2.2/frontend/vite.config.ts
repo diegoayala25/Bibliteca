@@ -22,7 +22,7 @@ export default defineConfig({
         manualChunks: {
           pdf: ["react-pdf", "pdfjs-dist"],
           epub: ["epubjs"],
-          office: ["mammoth", "read-excel-file", "dompurify"],
+          office: ["mammoth", "read-excel-file/universal-single-thread", "dompurify"],
           vendor: ["react", "react-dom", "lucide-react"],
         },
       },

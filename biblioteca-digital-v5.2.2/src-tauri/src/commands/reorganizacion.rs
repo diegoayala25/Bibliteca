@@ -107,7 +107,10 @@ pub(crate) fn planificar_reorganizacion(
         } else if std::fs::symlink_metadata(&ruta_nueva).is_ok() {
             (
                 true,
-                Some("Ya existe un archivo distinto (o enlace) con ese nombre en el destino".to_string()),
+                Some(
+                    "Ya existe un archivo distinto (o enlace) con ese nombre en el destino"
+                        .to_string(),
+                ),
             )
         } else if std::fs::symlink_metadata(origen).is_err() {
             (
@@ -259,11 +262,7 @@ pub(crate) fn ejecutar_reorganizacion<R: tauri::Runtime>(
     }
     if let Err(e) = tx.commit() {
         for (origen, destino) in hechos.iter().rev() {
-            let _ = crate::storage::StoragePort::mover(
-                &crate::storage::FsStorage,
-                destino,
-                origen,
-            );
+            let _ = crate::storage::StoragePort::mover(&crate::storage::FsStorage, destino, origen);
         }
         crate::importer::diario::cerrar_lote(conn, &lote);
         return Err(format!(
@@ -363,7 +362,10 @@ mod tests {
         let pendientes: i64 = conn
             .query_row("SELECT count(*) FROM diario_movimientos", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(pendientes, 0, "el lote del diario debe cerrarse tras el commit");
+        assert_eq!(
+            pendientes, 0,
+            "el lote del diario debe cerrarse tras el commit"
+        );
     }
 
     #[test]

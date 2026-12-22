@@ -1,0 +1,179 @@
+From d92ddb3bb1435542a52340d4aa2b0aecb3994c3a Mon Sep 17 00:00:00 2001
+From: "Auditoria v5.2.2" <auditoria@local>
+Date: Tue, 22 Dec 2026 00:19:09 +0000
+Subject: [PATCH 6/8] style(backend): aplica cargo fmt
+
+cargo fmt --check fallaba en 7 archivos (envoltura de lineas largas al
+estilo por defecto de rustfmt). Cambios puramente de formato, sin
+alterar logica: ya cubiertos por commits previos salvo las lineas que
+solo cambian de ancho. CI exige este chequeo en la fase backend.
+---
+ src-tauri/src/commands/reorganizacion.rs | 16 +++++----
+ src-tauri/src/importer/renamer.rs        |  9 +++--
+ src-tauri/src/importer/zip_importer.rs   | 44 ++++++++++++++++++++----
+ src-tauri/src/storage/mod.rs             |  3 +-
+ src-tauri/src/watcher/mod.rs             |  3 +-
+ 5 files changed, 55 insertions(+), 20 deletions(-)
+
+diff --git a/src-tauri/src/commands/reorganizacion.rs b/src-tauri/src/commands/reorganizacion.rs
+index 88e4fdc..dcdabe5 100644
+--- a/src-tauri/src/commands/reorganizacion.rs
++++ b/src-tauri/src/commands/reorganizacion.rs
+@@ -107,7 +107,10 @@ pub(crate) fn planificar_reorganizacion(
+         } else if std::fs::symlink_metadata(&ruta_nueva).is_ok() {
+             (
+                 true,
+-                Some("Ya existe un archivo distinto (o enlace) con ese nombre en el destino".to_string()),
++                Some(
++                    "Ya existe un archivo distinto (o enlace) con ese nombre en el destino"
++                        .to_string(),
++                ),
+             )
+         } else if std::fs::symlink_metadata(origen).is_err() {
+             (
+@@ -259,11 +262,7 @@ pub(crate) fn ejecutar_reorganizacion<R: tauri::Runtime>(
+     }
+     if let Err(e) = tx.commit() {
+         for (origen, destino) in hechos.iter().rev() {
+-            let _ = crate::storage::StoragePort::mover(
+-                &crate::storage::FsStorage,
+-                destino,
+-                origen,
+-            );
++            let _ = crate::storage::StoragePort::mover(&crate::storage::FsStorage, destino, origen);
+         }
+         crate::importer::diario::cerrar_lote(conn, &lote);
+         return Err(format!(
+@@ -363,7 +362,10 @@ mod tests {
+         let pendientes: i64 = conn
+             .query_row("SELECT count(*) FROM diario_movimientos", [], |r| r.get(0))
+             .unwrap();
+-        assert_eq!(pendientes, 0, "el lote del diario debe cerrarse tras el commit");
++        assert_eq!(
++            pendientes, 0,
++            "el lote del diario debe cerrarse tras el commit"
++        );
+     }
+ 
+     #[test]
+diff --git a/src-tauri/src/importer/renamer.rs b/src-tauri/src/importer/renamer.rs
+index 41cf77c..bdddd43 100644
+--- a/src-tauri/src/importer/renamer.rs
++++ b/src-tauri/src/importer/renamer.rs
+@@ -149,9 +149,12 @@ pub fn destino_dentro_de_base(base: &Path, relativa: &Path) -> Result<PathBuf, S
+     let meta_existente = std::fs::symlink_metadata(existente)
+         .map_err(|e| format!("No se pudo inspeccionar la ruta de destino: {e}"))?;
+     if meta_existente.file_type().is_symlink() {
+-        let resuelto = existente
+-            .canonicalize()
+-            .map_err(|_| format!("Enlace simbólico colgante o inválido en \"{}\".", existente.display()))?;
++        let resuelto = existente.canonicalize().map_err(|_| {
++            format!(
++                "Enlace simbólico colgante o inválido en \"{}\".",
++                existente.display()
++            )
++        })?;
+         if !resuelto.starts_with(&base_canon) {
+             return Err(format!(
+                 "El enlace simbólico \"{}\" apunta fuera de la carpeta base.",
+diff --git a/src-tauri/src/importer/zip_importer.rs b/src-tauri/src/importer/zip_importer.rs
+index 6294867..ac268d0 100644
+--- a/src-tauri/src/importer/zip_importer.rs
++++ b/src-tauri/src/importer/zip_importer.rs
+@@ -165,7 +165,12 @@ fn verificar_sin_enlaces_en_ruta(base: &Path, relativa: &str) -> Result<(), Stri
+             }
+             Ok(_) => {}
+             Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+-            Err(e) => return Err(format!("No se pudo inspeccionar \"{}\": {e}", actual.display())),
++            Err(e) => {
++                return Err(format!(
++                    "No se pudo inspeccionar \"{}\": {e}",
++                    actual.display()
++                ))
++            }
+         }
+     }
+     Ok(())
+@@ -180,19 +185,46 @@ fn verificar_sin_enlaces_en_ruta(base: &Path, relativa: &str) -> Result<(), Stri
+ /// anterior sí lo hacía, creando carpetas en cualquier parte del disco
+ /// antes de siquiera comprobar si la ruta era maliciosa).
+ fn es_ruta_segura(ruta_relativa: &str) -> bool {
+-    if ruta_relativa.is_empty() || ruta_relativa.contains('\0') || ruta_relativa.contains('\\') || ruta_relativa.contains(':') {
++    if ruta_relativa.is_empty()
++        || ruta_relativa.contains('\0')
++        || ruta_relativa.contains('\\')
++        || ruta_relativa.contains(':')
++    {
+         return false;
+     }
+     let ruta = Path::new(ruta_relativa);
+     ruta.components().all(|c| match c {
+         std::path::Component::Normal(s) => {
+             let texto = s.to_string_lossy();
+-            let base = texto.split('.').next().unwrap_or(&texto).to_ascii_uppercase();
++            let base = texto
++                .split('.')
++                .next()
++                .unwrap_or(&texto)
++                .to_ascii_uppercase();
+             !matches!(
+                 base.as_str(),
+-                "CON" | "PRN" | "AUX" | "NUL"
+-                    | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+-                    | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
++                "CON"
++                    | "PRN"
++                    | "AUX"
++                    | "NUL"
++                    | "COM1"
++                    | "COM2"
++                    | "COM3"
++                    | "COM4"
++                    | "COM5"
++                    | "COM6"
++                    | "COM7"
++                    | "COM8"
++                    | "COM9"
++                    | "LPT1"
++                    | "LPT2"
++                    | "LPT3"
++                    | "LPT4"
++                    | "LPT5"
++                    | "LPT6"
++                    | "LPT7"
++                    | "LPT8"
++                    | "LPT9"
+             )
+         }
+         _ => false,
+diff --git a/src-tauri/src/storage/mod.rs b/src-tauri/src/storage/mod.rs
+index a1b4e6b..eff29e5 100644
+--- a/src-tauri/src/storage/mod.rs
++++ b/src-tauri/src/storage/mod.rs
+@@ -244,8 +244,7 @@ mod tests {
+                 "un enlace simbólico hacia un archivo regular no es válido"
+             );
+             let enlace_colgante = tmp.path().join("link_roto.pdf");
+-            std::os::unix::fs::symlink(tmp.path().join("no_existe.pdf"), &enlace_colgante)
+-                .unwrap();
++            std::os::unix::fs::symlink(tmp.path().join("no_existe.pdf"), &enlace_colgante).unwrap();
+             assert_eq!(
+                 s.verificar(&enlace_colgante, None, None),
+                 EstadoArchivo::NoEsArchivo,
+diff --git a/src-tauri/src/watcher/mod.rs b/src-tauri/src/watcher/mod.rs
+index afd5b91..e466516 100644
+--- a/src-tauri/src/watcher/mod.rs
++++ b/src-tauri/src/watcher/mod.rs
+@@ -12,8 +12,7 @@ fn es_extension_soportada(path: &Path) -> bool {
+     path.extension()
+         .and_then(|e| e.to_str())
+         .map(|e| {
+-            crate::importer::escaneo::EXTENSIONES_SOPORTADAS
+-                .contains(&e.to_lowercase().as_str())
++            crate::importer::escaneo::EXTENSIONES_SOPORTADAS.contains(&e.to_lowercase().as_str())
+         })
+         .unwrap_or(false)
+ }
+-- 
+2.43.0
+

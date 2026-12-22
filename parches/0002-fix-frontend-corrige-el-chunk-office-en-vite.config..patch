@@ -1,0 +1,32 @@
+From 4da4d16e92f6d43d805c3af792a7da742fcbcef8 Mon Sep 17 00:00:00 2001
+From: "Auditoria v5.2.2" <auditoria@local>
+Date: Tue, 22 Dec 2026 00:18:53 +0000
+Subject: [PATCH 2/8] fix(frontend): corrige el chunk 'office' en
+ vite.config.ts
+
+npm run build fallaba: manualChunks listaba el paquete 'read-excel-file'
+a secas, pero esa libreria (9.3.28) ya no expone una entrada raiz '.' en
+su campo exports, solo subrutas (/browser, /node, /universal-single-thread,
+etc). El codigo si importa correctamente 'read-excel-file/universal-single-thread'
+(ver Lector.tsx); se corrige solo la referencia en la config de chunks.
+Hallazgo no incluido en el encargo original, registrado por regla 9.
+---
+ frontend/vite.config.ts | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/frontend/vite.config.ts b/frontend/vite.config.ts
+index 9ccd8a0..8bb60cd 100644
+--- a/frontend/vite.config.ts
++++ b/frontend/vite.config.ts
+@@ -22,7 +22,7 @@ export default defineConfig({
+         manualChunks: {
+           pdf: ["react-pdf", "pdfjs-dist"],
+           epub: ["epubjs"],
+-          office: ["mammoth", "read-excel-file", "dompurify"],
++          office: ["mammoth", "read-excel-file/universal-single-thread", "dompurify"],
+           vendor: ["react", "react-dom", "lucide-react"],
+         },
+       },
+-- 
+2.43.0
+
